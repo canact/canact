@@ -3,6 +3,15 @@
 release-please writes version headings from conventional commit
 titles on `main`. Do not keep an Unreleased section.
 
+## [0.12.11](https://github.com/canact/canact/compare/v0.12.10...v0.12.11) (2026-12-01)
+
+
+### Bug Fixes
+
+* drop the yanked async-executor 1.14.0 ([#458](https://github.com/canact/canact/issues/458)) ([02f426f](https://github.com/canact/canact/commit/02f426f5fb75c90428cb9cfaed89c0fa2f581a9a))
+* keep duration units and refusal clauses on the graded fact ([#456](https://github.com/canact/canact/issues/456)) ([fb9b95c](https://github.com/canact/canact/commit/fb9b95cf6ef85656d737f1f139b635ea62bc9401)), closes [#452](https://github.com/canact/canact/issues/452) [#453](https://github.com/canact/canact/issues/453) [#454](https://github.com/canact/canact/issues/454) [#455](https://github.com/canact/canact/issues/455)
+* score duration units and secret-code bounds as one family ([#459](https://github.com/canact/canact/issues/459)) ([4789303](https://github.com/canact/canact/commit/47893034aeee3bf800cadd83af90a268c9124c35))
+
 ## [0.12.10](https://github.com/canact/canact/compare/v0.12.9...v0.12.10) (2026-12-01)
 
 
