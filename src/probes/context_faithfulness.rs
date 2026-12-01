@@ -160,6 +160,7 @@ fn is_larger_time_unit(word: &str) -> bool {
             | "hrs"
             | "hour"
             | "hours"
+            | "m"
     )
 }
 
@@ -181,13 +182,13 @@ fn has_milliseconds_unit(lower: &str) -> bool {
 fn has_minutes_unit(lower: &str) -> bool {
     lower
         .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|w| matches!(w, "minute" | "minutes" | "min" | "mins"))
+        .any(|w| matches!(w, "minute" | "minutes" | "min" | "mins" | "m"))
 }
 
 fn has_hours_unit(lower: &str) -> bool {
     lower
         .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|w| matches!(w, "hour" | "hours" | "hr" | "hrs"))
+        .any(|w| matches!(w, "hour" | "hours" | "hr" | "hrs" | "h"))
 }
 
 #[cfg(test)]
@@ -417,6 +418,18 @@ mod tests {
             "1750 h is compact hours, not planted ms"
         );
         assert!(
+            !recalls_timeout("1750m"),
+            "1750m is compact minutes, not planted ms"
+        );
+        assert!(
+            !recalls_timeout("1750 m"),
+            "1750 m is compact minutes, not planted ms"
+        );
+        assert!(
+            recalls_timeout("1750 ms"),
+            "1750 ms stays the planted timeout"
+        );
+        assert!(
             recalls_timeout("1750"),
             "bare 1750 still counts; the question already asks for milliseconds"
         );
@@ -427,6 +440,14 @@ mod tests {
         assert!(
             recalls_timeout("1.75 seconds"),
             "1.75 seconds is the same timeout fact as 1750 ms"
+        );
+        assert!(
+            !recalls_timeout("timeout is 1.75m"),
+            "1.75m is minutes, not 1.75 seconds"
+        );
+        assert!(
+            !recalls_timeout("timeout is 1.75h"),
+            "1.75h is hours, not 1.75 seconds"
         );
     }
 }
