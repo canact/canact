@@ -51,8 +51,8 @@ pub struct PlumbingRow {
     pub max_output_tokens: PlumbingCell,
     /// `constraintPlacement` was measured (`system` or `user`).
     ///
-    /// Skipped when the diagnostic was not run. Fail when it ran and
-    /// stayed unmeasured. Never invent `system`.
+    /// Skipped when the diagnostic was not run or the probe failed.
+    /// A measured Weak row is `user`, so it is pass. Never invent `system`.
     pub constraint_placement: PlumbingCell,
 }
 
@@ -146,6 +146,7 @@ fn constraint_cell(profile: &CapabilityProfile) -> PlumbingCell {
     }
     if profile.system_message_adherence.is_skipped()
         || profile.system_message_adherence.is_unprobed_default()
+        || profile.system_message_adherence.is_synthesized_error()
     {
         return PlumbingCell::Skipped;
     }
@@ -293,6 +294,21 @@ mod tests {
             max_score: 1.0,
             level: CapabilityLevel::Medium,
             details: "Skipped: policy suite (use --suite=full or --suite=all)".into(),
+        };
+        assert!(p.constraint_placement().is_none());
+        let row = PlumbingRow::from_profile(&p);
+        assert_eq!(row.constraint_placement, PlumbingCell::Skipped);
+    }
+
+    #[test]
+    fn probe_failed_constraint_placement_is_skipped() {
+        let mut p = profile();
+        p.system_message_adherence = ProbeResult {
+            name: "system_message_adherence".into(),
+            score: 0.5,
+            max_score: 1.0,
+            level: CapabilityLevel::Medium,
+            details: "Probe failed: timeout".into(),
         };
         assert!(p.constraint_placement().is_none());
         let row = PlumbingRow::from_profile(&p);
