@@ -276,8 +276,9 @@ pub async fn probe_complex_tool_calling<C: ProbeClient>(
 /// - `1.0` - `file_path` is a nonempty string and `edits` is an array of 2+
 ///   objects with nonempty string fields
 /// - `0.5` - `edits` is a single object, only 1 valid edit, or `file_path`
-///   is not a nonempty string
-/// - `0.0` - missing `file_path`/`edits`, or `edits` is a string/number
+///   is not a nonempty string while two edits are valid
+/// - `0.0` - missing `file_path`/`edits`, `edits` is a string or number,
+///   or the array has no valid edit
 pub async fn probe_nested_arguments<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
     let edit_file = tool(
         "edit_file",
@@ -391,7 +392,7 @@ fn score_nested_edit_call(call: &ProbeToolCall) -> (f32, String) {
                 )
             } else {
                 (
-                    0.5,
+                    0.0,
                     format!(
                         "Array present but {valid_edits} valid edits, has_file_path={file_path_is_string}"
                     ),
@@ -1355,6 +1356,27 @@ mod tests {
         let result = probe_nested_arguments(&llm).await.unwrap();
         assert_eq!(result.level, CapabilityLevel::Weak);
         assert_eq!(result.score, 0.0);
+    }
+
+    #[tokio::test]
+    async fn nested_arguments_empty_edits_array_is_weak() {
+        for edits in [
+            serde_json::json!([]),
+            serde_json::json!([{"old_text": "", "new_text": "Hi"}]),
+            serde_json::json!([{"old_text": " ", "new_text": " "}]),
+        ] {
+            let response = multi_tool_call_response(vec![call(
+                "call_1",
+                "edit_file",
+                serde_json::json!({
+                    "file_path": "/tmp/app.py",
+                    "edits": edits
+                }),
+            )]);
+            let result = probe_nested_arguments(&MockLlm { response }).await.unwrap();
+            assert_eq!(result.score, 0.0, "{edits}");
+            assert_eq!(result.level, CapabilityLevel::Weak, "{edits}");
+        }
     }
 
     #[tokio::test]
