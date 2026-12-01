@@ -1567,9 +1567,13 @@ fn key_knobs_match_suite(
 /// that block. Epoch 3 keeps a split rename only when each half is
 /// paired inside one block. Epoch 2 ignores a syntax mark that sits
 /// inside a string.
-/// `context_faithfulness` 4 rejects compact `2840h` / `1750h`.
-/// Epoch 3 counts `2840 ms` when the reply also mentions some other
-/// number of seconds. `2840 seconds` stays out.
+/// `context_faithfulness` 7 grades the ladder facts `WH-4481`,
+/// `proto-9.2.11`, and heartbeat `2840` / `2.84`. Compact `2840m`
+/// and `2840 m` are minutes. `2.84 m` or `2.84 h` on that number is
+/// not `2840` ms. `2840`, `2840 ms`, and `2.84s` stay. An `m` or `h`
+/// on another token does not clear the hit. Epoch 3 counts `2840 ms`
+/// when the reply also mentions some other number of seconds.
+/// `2840 seconds` stays out.
 /// `vision` 5 treats `I can make out BL` as a read. A process-images
 /// refusal that names BL is not Strong. `not BL` is not a read.
 /// `code_syntax` 12 counts a method call and an attribute or
@@ -1593,15 +1597,20 @@ pub fn current_grader_version(name: &str) -> u32 {
         // 2: derived from ladder recall. 3: the unit has to follow the
         // planted integer. `2840 ms` plus "3 seconds" stays a hit.
         // `2840 seconds` does not.
-        // 4: compact `2840h` and `1750h` are hours, same as `2840 hours`.
-        // 5: compact `1750m` and `1.75m` are minutes, and `1.75h` is
-        // hours. `1750 ms` and `1.75s` stay.
-        // 6: `19847` and `98470` are not port 9847. `3.7.420` and
-        // `13.7.42` are not version 3.7.42. `9,847` and `v3.7.42-rc1` stay.
-        "context_faithfulness" => 6,
+        // 4: compact `2840h` is hours, same as `2840 hours`.
+        // 5 and 6: older rules for a probe the suite does not grade.
+        // The suite grades WH-4481, proto-9.2.11, and heartbeat 2840.
+        // 7: compact `2840m` and `2840 m` are minutes. `2.84 m` or
+        // `2.84 h` on that number is not 2840 ms. `2840`, `2840 ms`,
+        // and `2.84s` stay. An `m` or `h` on a different token does
+        // not clear the hit. The live facts are WH-4481, proto-9.2.11,
+        // and heartbeat 2840 / 2.84.
+        "context_faithfulness" => 7,
         // 2: ZEPHYR-48290 is not the code ZEPHYR-4829, and 48290 is not
         // a partial 4829. A spaced or dashed ZEPHYR-4829 stays Strong.
-        "multi_turn_memory" => 2,
+        // 3: a separate number after the code stays Strong. Stripping
+        // separators from the whole reply must not glue that number on.
+        "multi_turn_memory" => 3,
         // 3: probe image is 32x32 (1024 pixels). Epoch 2 scored the 16x16 image.
         // 4: `can't really see` and `cannot quite see` are see-denials.
         // `I don't see BL` stays Weak. A font hedge stays Strong.
@@ -1857,7 +1866,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_turn_memory_grader_epoch_2_resets_an_epoch_1_row() {
+    fn multi_turn_memory_grader_epoch_3_resets_an_epoch_2_row() {
         let mut cache = ProbeCache::default();
         let mut profile = CapabilityProfile::unprobed("m", "local");
         profile.multi_turn_memory.details = "Full code recalled: ZEPHYR-4829".to_owned();
@@ -1868,7 +1877,7 @@ mod tests {
         let entry = cache.profiles.values_mut().next().expect("row");
         entry
             .grader_versions
-            .insert("multi_turn_memory".to_owned(), 1);
+            .insert("multi_turn_memory".to_owned(), 2);
         entry.grader_versions.insert("code_syntax".to_owned(), 12);
         entry.profile.multi_turn_memory.details = "Full code recalled: ZEPHYR-4829".to_owned();
         entry.profile.multi_turn_memory.level = CapabilityLevel::Strong;
@@ -1878,7 +1887,7 @@ mod tests {
         let entry = cache.profiles.values().next().expect("row");
         assert_eq!(
             entry.grader_versions.get("multi_turn_memory").copied(),
-            Some(2)
+            Some(3)
         );
         assert_eq!(entry.grader_versions.get("code_syntax").copied(), Some(12));
         assert!(
@@ -1894,10 +1903,10 @@ mod tests {
     }
 
     #[test]
-    fn context_faithfulness_grader_epoch_6_resets_an_epoch_5_row() {
+    fn context_faithfulness_grader_epoch_7_resets_an_epoch_6_row() {
         let mut cache = ProbeCache::default();
         let mut profile = CapabilityProfile::unprobed("m", "local");
-        profile.context_faithfulness.details = "19847 counted as port 9847".to_owned();
+        profile.context_faithfulness.details = "2840m counted as milliseconds".to_owned();
         profile.context_faithfulness.level = CapabilityLevel::Strong;
         profile.context_faithfulness.score = 1.0;
         profile.code_syntax.details = "kept".to_owned();
@@ -1907,9 +1916,9 @@ mod tests {
         let entry = cache.profiles.values_mut().next().expect("row");
         entry
             .grader_versions
-            .insert("context_faithfulness".to_owned(), 5);
+            .insert("context_faithfulness".to_owned(), 6);
         entry.grader_versions.insert("code_syntax".to_owned(), 12);
-        entry.profile.context_faithfulness.details = "19847 counted as port 9847".to_owned();
+        entry.profile.context_faithfulness.details = "2840m counted as milliseconds".to_owned();
         entry.profile.context_faithfulness.level = CapabilityLevel::Strong;
         entry.profile.context_faithfulness.score = 1.0;
         entry.profile.code_syntax.details = "kept".to_owned();
@@ -1917,7 +1926,7 @@ mod tests {
         let entry = cache.profiles.values().next().expect("row");
         assert_eq!(
             entry.grader_versions.get("context_faithfulness").copied(),
-            Some(6)
+            Some(7)
         );
         assert_eq!(entry.grader_versions.get("code_syntax").copied(), Some(12));
         assert!(
