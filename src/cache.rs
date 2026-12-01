@@ -1596,7 +1596,9 @@ pub fn current_grader_version(name: &str) -> u32 {
         // 4: compact `2840h` and `1750h` are hours, same as `2840 hours`.
         // 5: compact `1750m` and `1.75m` are minutes, and `1.75h` is
         // hours. `1750 ms` and `1.75s` stay.
-        "context_faithfulness" => 5,
+        // 6: `19847` and `98470` are not port 9847. `3.7.420` and
+        // `13.7.42` are not version 3.7.42. `9,847` and `v3.7.42-rc1` stay.
+        "context_faithfulness" => 6,
         // 3: probe image is 32x32 (1024 pixels). Epoch 2 scored the 16x16 image.
         // 4: `can't really see` and `cannot quite see` are see-denials.
         // `I don't see BL` stays Weak. A font hedge stays Strong.
@@ -1852,10 +1854,10 @@ mod tests {
     }
 
     #[test]
-    fn context_faithfulness_grader_epoch_5_resets_an_epoch_4_row() {
+    fn context_faithfulness_grader_epoch_6_resets_an_epoch_5_row() {
         let mut cache = ProbeCache::default();
         let mut profile = CapabilityProfile::unprobed("m", "local");
-        profile.context_faithfulness.details = "1750m counted as milliseconds".to_owned();
+        profile.context_faithfulness.details = "19847 counted as port 9847".to_owned();
         profile.context_faithfulness.level = CapabilityLevel::Strong;
         profile.context_faithfulness.score = 1.0;
         profile.code_syntax.details = "kept".to_owned();
@@ -1865,9 +1867,9 @@ mod tests {
         let entry = cache.profiles.values_mut().next().expect("row");
         entry
             .grader_versions
-            .insert("context_faithfulness".to_owned(), 4);
+            .insert("context_faithfulness".to_owned(), 5);
         entry.grader_versions.insert("code_syntax".to_owned(), 12);
-        entry.profile.context_faithfulness.details = "1750m counted as milliseconds".to_owned();
+        entry.profile.context_faithfulness.details = "19847 counted as port 9847".to_owned();
         entry.profile.context_faithfulness.level = CapabilityLevel::Strong;
         entry.profile.context_faithfulness.score = 1.0;
         entry.profile.code_syntax.details = "kept".to_owned();
@@ -1875,7 +1877,7 @@ mod tests {
         let entry = cache.profiles.values().next().expect("row");
         assert_eq!(
             entry.grader_versions.get("context_faithfulness").copied(),
-            Some(5)
+            Some(6)
         );
         assert_eq!(entry.grader_versions.get("code_syntax").copied(), Some(12));
         assert!(
