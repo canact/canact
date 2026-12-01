@@ -3,6 +3,20 @@
 release-please writes version headings from conventional commit
 titles on `main`. Do not keep an Unreleased section.
 
+## [0.12.10](https://github.com/canact/canact/compare/v0.12.9...v0.12.10) (2026-12-01)
+
+
+### Bug Fixes
+
+* consume wiremux 0.11.16 ([#439](https://github.com/canact/canact/issues/439)) ([da70cc5](https://github.com/canact/canact/commit/da70cc50e06d8facee45d3292d9f6e27191760f4))
+* grade the live heartbeat unit and a later secret-code number ([#450](https://github.com/canact/canact/issues/450)) ([ef9b400](https://github.com/canact/canact/commit/ef9b400d2457394be8491c2cc17f17bb4abf0ba6))
+* keep an empty token-efficiency count ([#441](https://github.com/canact/canact/issues/441)) ([041c85e](https://github.com/canact/canact/commit/041c85e692d2ea79c5c011b7e0afe2ca2c277589))
+* reject 1750m as the planted millisecond timeout ([#443](https://github.com/canact/canact/issues/443)) ([3dbb735](https://github.com/canact/canact/commit/3dbb735d2b776940a3d209f5c8bd677cc252731a))
+* reject a longer secret code as a full recall ([#445](https://github.com/canact/canact/issues/445)) ([de08be1](https://github.com/canact/canact/commit/de08be143cf33a53952f02bee0a1dd5edb7b99eb))
+* require a whole port and version in context recall ([#444](https://github.com/canact/canact/issues/444)) ([c610722](https://github.com/canact/canact/commit/c6107224dc62dd50fa0828dd5203457fb8584afa))
+* score an empty edits array as Weak ([#442](https://github.com/canact/canact/issues/442)) ([66fd98c](https://github.com/canact/canact/commit/66fd98c1a4d5cfee4d4dd33bec1b2dc375101d7c))
+* skip a failed constraint probe in the matrix ([#451](https://github.com/canact/canact/issues/451)) ([7a05963](https://github.com/canact/canact/commit/7a05963be4f3af88e3dd9f99d0c5273b16655279))
+
 ## [0.12.9](https://github.com/canact/canact/compare/v0.12.8...v0.12.9) (2026-11-27)
 
 
