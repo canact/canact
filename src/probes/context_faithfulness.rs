@@ -160,6 +160,7 @@ fn is_larger_time_unit(word: &str) -> bool {
             | "hrs"
             | "hour"
             | "hours"
+            | "m"
     )
 }
 
@@ -415,6 +416,18 @@ mod tests {
         assert!(
             !recalls_timeout("1750 h"),
             "1750 h is compact hours, not planted ms"
+        );
+        assert!(
+            !recalls_timeout("1750m"),
+            "1750m is compact minutes, not planted ms"
+        );
+        assert!(
+            !recalls_timeout("1750 m"),
+            "1750 m is compact minutes, not planted ms"
+        );
+        assert!(
+            recalls_timeout("1750 ms"),
+            "1750 ms stays the planted timeout"
         );
         assert!(
             recalls_timeout("1750"),
