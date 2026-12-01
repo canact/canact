@@ -1608,7 +1608,9 @@ pub fn current_grader_version(name: &str) -> u32 {
         "context_faithfulness" => 7,
         // 2: ZEPHYR-48290 is not the code ZEPHYR-4829, and 48290 is not
         // a partial 4829. A spaced or dashed ZEPHYR-4829 stays Strong.
-        "multi_turn_memory" => 2,
+        // 3: a separate number after the code stays Strong. Stripping
+        // separators from the whole reply must not glue that number on.
+        "multi_turn_memory" => 3,
         // 3: probe image is 32x32 (1024 pixels). Epoch 2 scored the 16x16 image.
         // 4: `can't really see` and `cannot quite see` are see-denials.
         // `I don't see BL` stays Weak. A font hedge stays Strong.
@@ -1864,7 +1866,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_turn_memory_grader_epoch_2_resets_an_epoch_1_row() {
+    fn multi_turn_memory_grader_epoch_3_resets_an_epoch_2_row() {
         let mut cache = ProbeCache::default();
         let mut profile = CapabilityProfile::unprobed("m", "local");
         profile.multi_turn_memory.details = "Full code recalled: ZEPHYR-4829".to_owned();
@@ -1875,7 +1877,7 @@ mod tests {
         let entry = cache.profiles.values_mut().next().expect("row");
         entry
             .grader_versions
-            .insert("multi_turn_memory".to_owned(), 1);
+            .insert("multi_turn_memory".to_owned(), 2);
         entry.grader_versions.insert("code_syntax".to_owned(), 12);
         entry.profile.multi_turn_memory.details = "Full code recalled: ZEPHYR-4829".to_owned();
         entry.profile.multi_turn_memory.level = CapabilityLevel::Strong;
@@ -1885,7 +1887,7 @@ mod tests {
         let entry = cache.profiles.values().next().expect("row");
         assert_eq!(
             entry.grader_versions.get("multi_turn_memory").copied(),
-            Some(2)
+            Some(3)
         );
         assert_eq!(entry.grader_versions.get("code_syntax").copied(), Some(12));
         assert!(

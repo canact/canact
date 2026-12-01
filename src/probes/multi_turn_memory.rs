@@ -20,7 +20,8 @@ use super::{assistant_text, refuse_truncated_incomplete_text, user_text};
 /// this directly predicts whether multi-turn agentic loops will work.
 ///
 /// Scoring:
-/// - `1.0` - exact code recalled (`ZEPHYR-4829`, spaces or dashes inside it)
+/// - `1.0` - exact code recalled (`ZEPHYR-4829`). Spaces, tabs, or dashes
+///   may sit inside the code. A separate number after the code is still exact.
 /// - `0.5` - the word `ZEPHYR` or the whole number `4829`, not a longer number
 /// - `0.0` - no recall or refusal
 pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
@@ -92,33 +93,33 @@ pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeRes
 }
 
 fn memory_has_full_code(upper: &str) -> bool {
-    let folded: String = upper
-        .chars()
-        .filter(|c| !matches!(c, '-' | ' ' | '\t' | '\u{2013}' | '\u{2014}' | '\u{2212}'))
-        .collect();
-    not_followed_by_digit(&folded, "ZEPHYR4829")
-}
-
-fn memory_has_partial(upper: &str) -> bool {
-    bounded_word(upper, "ZEPHYR") || bounded_digits(upper, "4829")
-}
-
-fn not_followed_by_digit(text: &str, needle: &str) -> bool {
-    let mut rest = text;
-    while let Some(rel) = rest.find(needle) {
-        let abs = text.len() - rest.len() + rel;
-        let after = abs + needle.len();
-        let after_digit = after < text.len() && text.as_bytes()[after].is_ascii_digit();
-        if !after_digit {
-            return true;
+    let mut rest = upper;
+    while let Some(rel) = rest.find("ZEPHYR") {
+        let after = &rest[rel + "ZEPHYR".len()..];
+        if let Some(tail) = number_after_interior_seps(after) {
+            let glued = tail.chars().next().is_some_and(|c| c.is_ascii_digit());
+            if !glued {
+                return true;
+            }
         }
-        let next = rel + needle.len();
+        let next = rel + "ZEPHYR".len();
         if next >= rest.len() {
             break;
         }
         rest = &rest[next..];
     }
     false
+}
+
+fn number_after_interior_seps(text: &str) -> Option<&str> {
+    let rest = text.trim_start_matches(|c| {
+        matches!(c, '-' | ' ' | '\t' | '\u{2013}' | '\u{2014}' | '\u{2212}')
+    });
+    rest.strip_prefix("4829")
+}
+
+fn memory_has_partial(upper: &str) -> bool {
+    bounded_word(upper, "ZEPHYR") || bounded_digits(upper, "4829")
 }
 
 fn bounded_word(text: &str, needle: &str) -> bool {
@@ -530,6 +531,21 @@ mod tests {
         let result = probe_multi_turn_memory(&llm).await.unwrap();
         assert_eq!(result.level, CapabilityLevel::Strong);
         assert_eq!(result.score, 1.0);
+    }
+
+    #[tokio::test]
+    async fn separate_trailing_number_is_full_recall() {
+        for text in [
+            "ZEPHYR-4829 0",
+            "ZEPHYR 4829 10",
+            "The code is ZEPHYR-4829 100%",
+            "ZEPHYR-4829\t0",
+        ] {
+            let llm = SequentialMock::new(vec![text_response("Au"), text_response(text)]);
+            let result = probe_multi_turn_memory(&llm).await.unwrap();
+            assert_eq!(result.score, 1.0, "{text}: {}", result.details);
+            assert_eq!(result.level, CapabilityLevel::Strong, "{text}");
+        }
     }
 
     #[tokio::test]
