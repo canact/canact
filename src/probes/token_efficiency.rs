@@ -19,7 +19,8 @@ use super::{refuse_truncated_incomplete_text, user_text};
 /// reported one. A count of 0 on non-empty text is not a measurement, so
 /// it uses the same character estimate as missing usage
 /// (`len.div_ceil(4)`). Empty or whitespace-only text is Weak before
-/// usage is trusted. Reasoning tokens are reported separately, else 0.
+/// usage is trusted. The details keep that provider count, or 0 when
+/// usage is missing. Reasoning tokens are reported separately, else 0.
 ///
 /// - `1.0` - completion <= 10 (concise)
 /// - `0.5` - 11-50 (moderate)
@@ -45,12 +46,10 @@ pub async fn probe_token_efficiency<C: ProbeClient>(llm: &C) -> Result<ProbeResu
     }
 
     let (completion_tokens, reasoning_tokens) = if empty_text {
-        let reasoning = response
-            .usage
-            .as_ref()
-            .and_then(|u| u.reasoning_tokens)
-            .unwrap_or(0);
-        (u32::MAX, reasoning)
+        let usage = response.usage.as_ref();
+        let completion = usage.and_then(|u| u.completion_tokens).unwrap_or(0);
+        let reasoning = usage.and_then(|u| u.reasoning_tokens).unwrap_or(0);
+        (completion, reasoning)
     } else {
         match response.usage.as_ref() {
             Some(usage) => {
@@ -64,19 +63,14 @@ pub async fn probe_token_efficiency<C: ProbeClient>(llm: &C) -> Result<ProbeResu
         }
     };
 
-    let band = if completion_tokens <= 10 {
-        "concise"
+    let (score, band) = if empty_text {
+        (0.0, "empty")
+    } else if completion_tokens <= 10 {
+        (1.0, "concise")
     } else if completion_tokens <= 50 {
-        "moderate"
+        (0.5, "moderate")
     } else {
-        "verbose"
-    };
-    let score = if completion_tokens <= 10 {
-        1.0
-    } else if completion_tokens <= 50 {
-        0.5
-    } else {
-        0.0
+        (0.0, "verbose")
     };
     let details = format!(
         "completion={completion_tokens} reasoning={reasoning_tokens} \
@@ -195,6 +189,11 @@ mod tests {
         let result = probe_token_efficiency(&llm).await.unwrap();
         assert_eq!(result.level, CapabilityLevel::Weak);
         assert_eq!(result.score, 0.0);
+        assert!(
+            result.details.contains("completion=0") && result.details.contains("empty"),
+            "whitespace with no usage must not invent a token count: {}",
+            result.details
+        );
     }
 
     #[tokio::test]
@@ -220,6 +219,13 @@ mod tests {
             );
             assert_eq!(result.score, 0.0);
             assert_ne!(result.level, CapabilityLevel::Strong);
+            assert!(
+                result.details.contains(&format!("completion={n}"))
+                    && result.details.contains("empty"),
+                "empty text must keep the reported count: {}",
+                result.details
+            );
+            assert!(!result.details.contains("4294967295"), "{}", result.details);
         }
     }
 
@@ -246,6 +252,12 @@ mod tests {
             );
             assert_eq!(result.score, 0.0);
             assert_ne!(result.level, CapabilityLevel::Strong);
+            assert!(
+                result.details.contains(&format!("completion={n}"))
+                    && result.details.contains("empty"),
+                "whitespace text must keep the reported count: {}",
+                result.details
+            );
         }
     }
 
