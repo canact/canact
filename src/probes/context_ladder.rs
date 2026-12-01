@@ -574,6 +574,43 @@ mod tests {
     }
 
     #[test]
+    fn duration_unit_family_is_shared() {
+        let cases = [
+            ("2840 secs", false),
+            ("2840secs", false),
+            ("2840 sec", false),
+            ("2.84 secs", true),
+            ("2.84secs", true),
+            ("2.84 sec", true),
+            ("2.84 second", true),
+            ("2.84 seconds", true),
+            ("the second fact is 2.84", false),
+            ("wait a second, 2.84", false),
+            ("2.84. seconds", false),
+            ("2840 millisec", true),
+            ("2840 millisecs", true),
+            ("2.84 millisec", false),
+            ("2.84 millisecs", false),
+            ("heartbeat is 2.84 millisecs", false),
+            ("heartbeat is 2.84", true),
+            ("heartbeat is 2.84. I'm sure.", true),
+            ("heartbeat is 2.84. See you at 9 a.m.", true),
+            ("heartbeat is 2.84 m", false),
+            ("heartbeat is 2.84 h", false),
+            ("2840 seconds", false),
+            ("2840 ms", true),
+        ];
+        let mut bad = Vec::new();
+        for (text, expect) in cases {
+            let got = recalls_heartbeat(text);
+            if got != expect {
+                bad.push(format!("{text:?} got {got} expect {expect}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
     fn marker_dot_suffix_is_not_the_fact() {
         assert!(!recalls_warehouse("WH-4481.0"));
         assert!(!recalls_warehouse("WH-4481.5"));
