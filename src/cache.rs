@@ -1594,7 +1594,8 @@ pub fn current_grader_version(name: &str) -> u32 {
         // planted integer. `2840 ms` plus "3 seconds" stays a hit.
         // `2840 seconds` does not.
         // 4: compact `2840h` and `1750h` are hours, same as `2840 hours`.
-        // 5: compact `1750m` is minutes, same as `1750 min`. `1750 ms` stays.
+        // 5: compact `1750m` and `1.75m` are minutes, and `1.75h` is
+        // hours. `1750 ms` and `1.75s` stay.
         "context_faithfulness" => 5,
         // 3: probe image is 32x32 (1024 pixels). Epoch 2 scored the 16x16 image.
         // 4: `can't really see` and `cannot quite see` are see-denials.
