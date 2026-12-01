@@ -1651,6 +1651,9 @@ pub fn current_grader_version(name: &str) -> u32 {
         // 2: completion_tokens 0 on non-empty text is not a concise score.
         // The character estimate is used, same as a missing count.
         "token_efficiency" => 2,
+        // 2: an edits array with no valid edit is Weak. Epoch 1 scored
+        // that array Medium, which turned nested tool args on.
+        "nested_arguments" => 2,
         _ => DEFAULT_GRADER_VERSION,
     }
 }
@@ -1920,6 +1923,43 @@ mod tests {
                 .starts_with("Not probed"),
             "{}",
             entry.profile.token_efficiency.details
+        );
+        assert_eq!(entry.profile.code_syntax.details, "kept");
+    }
+
+    #[test]
+    fn nested_arguments_grader_epoch_2_resets_an_epoch_1_row() {
+        let mut cache = ProbeCache::default();
+        let mut profile = CapabilityProfile::unprobed("m", "local");
+        profile.nested_arguments.details = "Array present but 0 valid edits".to_owned();
+        profile.nested_arguments.level = CapabilityLevel::Medium;
+        profile.nested_arguments.score = 0.5;
+        profile.code_syntax.details = "kept".to_owned();
+        cache.put(profile).expect("put");
+        let entry = cache.profiles.values_mut().next().expect("row");
+        entry
+            .grader_versions
+            .insert("nested_arguments".to_owned(), 1);
+        entry.grader_versions.insert("code_syntax".to_owned(), 12);
+        entry.profile.nested_arguments.details = "Array present but 0 valid edits".to_owned();
+        entry.profile.nested_arguments.level = CapabilityLevel::Medium;
+        entry.profile.nested_arguments.score = 0.5;
+        entry.profile.code_syntax.details = "kept".to_owned();
+        assert!(cache.migrate_stale_grader_versions());
+        let entry = cache.profiles.values().next().expect("row");
+        assert_eq!(
+            entry.grader_versions.get("nested_arguments").copied(),
+            Some(2)
+        );
+        assert_eq!(entry.grader_versions.get("code_syntax").copied(), Some(12));
+        assert!(
+            entry
+                .profile
+                .nested_arguments
+                .details
+                .starts_with("Not probed"),
+            "{}",
+            entry.profile.nested_arguments.details
         );
         assert_eq!(entry.profile.code_syntax.details, "kept");
     }
