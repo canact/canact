@@ -465,6 +465,41 @@ mod tests {
     }
 
     #[test]
+    fn timeout_unit_family_matches_the_heartbeat_parser() {
+        let cases = [
+            ("1750 secs", false),
+            ("1750secs", false),
+            ("1.75 secs", true),
+            ("1.75secs", true),
+            ("1.75 sec", true),
+            ("1.75 second", true),
+            ("the second try is 1.75", false),
+            ("wait a second, 1.75", false),
+            ("1.75. seconds", false),
+            ("1750 millisec", true),
+            ("1750 millisecs", true),
+            ("1.75 millisec", false),
+            ("1.75 millisecs", false),
+            ("timeout is 1.75 millisecs", false),
+            ("timeout is 1.75", true),
+            ("timeout is 1.75. I'm sure.", true),
+            ("timeout is 1.75. See you at 9 a.m.", true),
+            ("timeout is 1.75 m", false),
+            ("timeout is 1.75 h", false),
+            ("1750 seconds", false),
+            ("1750 ms", true),
+        ];
+        let mut bad = Vec::new();
+        for (text, expect) in cases {
+            let got = recalls_timeout(text);
+            if got != expect {
+                bad.push(format!("{text:?} got {got} expect {expect}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
     fn port_and_version_dot_suffix_is_not_the_fact() {
         assert!(!contains_bounded("9847.1", "9847"));
         assert!(!contains_bounded("3.7.42.1", "3.7.42"));

@@ -180,12 +180,15 @@ fn decimal_seconds_counts(lower: &str, stem: &str, context: &str) -> bool {
         offset += next;
         rest = &rest[next..];
     }
+    // The unit has to sit on this number. A later word "second" is the
+    // ordinal ("the second fact"), not a seconds unit for a bare decimal.
+    // One-letter units (`m`, `h`, `s`) count only when attached to the
+    // number. A reply-wide scan would treat `I'm` and `a.m.` as minutes.
     saw_open
-        && (has_seconds_unit(lower)
-            || (lower.contains(context)
-                && !has_milliseconds_unit(lower)
-                && !has_minutes_unit(lower)
-                && !has_hours_unit(lower)))
+        && lower.contains(context)
+        && !has_unit(lower, is_millis_spelling)
+        && !has_unit(lower, is_minute_word)
+        && !has_unit(lower, is_hour_word)
 }
 
 /// Extra fractional digits after `2.84` / `1.75`.
@@ -226,66 +229,57 @@ fn attached_word(text: &str, at: usize) -> AttachedWord {
     }
 }
 
-fn is_minute_or_hour_token(word: &str) -> bool {
+fn is_seconds_spelling(word: &str) -> bool {
+    matches!(word, "s" | "sec" | "secs" | "second" | "seconds")
+}
+
+fn is_millis_spelling(word: &str) -> bool {
     matches!(
         word,
-        "m" | "h" | "min" | "mins" | "minute" | "minutes" | "hr" | "hrs" | "hour" | "hours"
+        "ms" | "msec"
+            | "msecs"
+            | "millis"
+            | "millisec"
+            | "millisecs"
+            | "millisecond"
+            | "milliseconds"
     )
+}
+
+fn is_minute_word(word: &str) -> bool {
+    matches!(word, "min" | "mins" | "minute" | "minutes")
+}
+
+fn is_hour_word(word: &str) -> bool {
+    matches!(word, "hr" | "hrs" | "hour" | "hours")
+}
+
+fn is_minute_spelling(word: &str) -> bool {
+    word == "m" || is_minute_word(word)
+}
+
+fn is_hour_spelling(word: &str) -> bool {
+    word == "h" || is_hour_word(word)
+}
+
+fn is_minute_or_hour_token(word: &str) -> bool {
+    is_minute_spelling(word) || is_hour_spelling(word)
 }
 
 fn is_seconds_token(word: &str) -> bool {
-    matches!(word, "s" | "sec" | "second" | "seconds")
+    is_seconds_spelling(word)
 }
 
 fn is_millis_token(word: &str) -> bool {
-    matches!(
-        word,
-        "millisecond" | "milliseconds" | "ms" | "msec" | "msecs" | "millis"
-    )
+    is_millis_spelling(word)
 }
 
 fn is_larger_time_unit(word: &str) -> bool {
-    matches!(
-        word,
-        "s" | "sec"
-            | "second"
-            | "seconds"
-            | "h"
-            | "m"
-            | "min"
-            | "mins"
-            | "minute"
-            | "minutes"
-            | "hr"
-            | "hrs"
-            | "hour"
-            | "hours"
-    )
+    is_seconds_spelling(word) || is_minute_or_hour_token(word)
 }
 
-fn has_seconds_unit(lower: &str) -> bool {
+fn has_unit(lower: &str, spelling: impl Fn(&str) -> bool) -> bool {
     lower
         .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|w| matches!(w, "second" | "seconds" | "sec"))
-}
-
-fn has_milliseconds_unit(lower: &str) -> bool {
-    lower.split(|c: char| !c.is_ascii_alphabetic()).any(|w| {
-        matches!(
-            w,
-            "millisecond" | "milliseconds" | "ms" | "msec" | "msecs" | "millis"
-        )
-    })
-}
-
-fn has_minutes_unit(lower: &str) -> bool {
-    lower
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|w| matches!(w, "minute" | "minutes" | "min" | "mins"))
-}
-
-fn has_hours_unit(lower: &str) -> bool {
-    lower
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|w| matches!(w, "hour" | "hours" | "hr" | "hrs"))
+        .any(spelling)
 }

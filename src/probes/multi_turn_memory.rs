@@ -99,11 +99,20 @@ pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeRes
 fn memory_has_full_code(upper: &str) -> bool {
     let mut rest = upper;
     while let Some(rel) = rest.find("ZEPHYR") {
-        let after = &rest[rel + "ZEPHYR".len()..];
-        if let Some(tail) = number_after_interior_seps(after) {
-            let glued = tail.chars().next().is_some_and(|c| c.is_ascii_digit());
-            if !glued {
-                return true;
+        let abs = upper.len() - rest.len() + rel;
+        let before_bad = upper[..abs]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric());
+        if !before_bad {
+            let after = &upper[abs + "ZEPHYR".len()..];
+            if let Some(tail) = number_after_interior_seps(after) {
+                let number_end = upper.len() - tail.len();
+                let glued = tail.chars().next().is_some_and(|c| c.is_ascii_digit());
+                let dot_digits = super::fact_number::followed_by_dot_digits(upper, number_end);
+                if !glued && !dot_digits {
+                    return true;
+                }
             }
         }
         let next = rel + "ZEPHYR".len();
@@ -155,7 +164,8 @@ fn bounded(text: &str, needle: &str, word: bool) -> bool {
                 b.is_ascii_digit()
             }
         };
-        if !before_bad && !after_bad {
+        let dot_digits = super::fact_number::followed_by_dot_digits(text, after);
+        if !before_bad && !after_bad && !dot_digits {
             return true;
         }
         let next = rel + needle.len();
@@ -172,12 +182,20 @@ fn bounded(text: &str, needle: &str, word: bool) -> bool {
 /// A refusal scores only when it sits in the clause that states the code.
 /// `I don't know the symbol for gold. The secret code is ZEPHYR-4829.`
 /// recalls the code. `I don't know ZEPHYR-4829` does not.
+///
+/// A dot keeps the clause when it is an ellipsis (including `. . .`),
+/// a decimal point, a one-letter abbreviation (`e.g.`, `i.e.`), or a
+/// title (`Mr.`, `Dr.`). An ordinal such as `1st.` is a sentence.
 fn split_memory_clauses(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut start = 0;
     let mut i = 0;
     while i < chars.len() {
+        if chars[i] == '.' && dot_keeps_the_clause(&chars, i) {
+            i += 1;
+            continue;
+        }
         if matches!(chars[i], '.' | '!' | '?' | ';' | '\n') {
             push_memory_clause(&mut out, &chars[start..i]);
             i += 1;
@@ -207,6 +225,39 @@ fn push_memory_clause(out: &mut Vec<String>, chars: &[char]) {
     if !clause.is_empty() {
         out.push(clause);
     }
+}
+
+fn dot_keeps_the_clause(chars: &[char], dot: usize) -> bool {
+    if spaced_dot(chars, dot, -1) || spaced_dot(chars, dot, 1) {
+        return true;
+    }
+    if dot + 1 < chars.len() && chars[dot + 1].is_ascii_digit() {
+        return true;
+    }
+    let mut start = dot;
+    while start > 0 && chars[start - 1].is_ascii_alphabetic() {
+        start -= 1;
+    }
+    // `1st.` / `2nd.` / `3rd.` are ordinals. The letters are not a title.
+    if start > 0 && chars[start - 1].is_ascii_digit() {
+        return false;
+    }
+    let token: String = chars[start..dot].iter().collect();
+    if token.len() == 1 {
+        return true;
+    }
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "mr" | "mrs" | "ms" | "dr" | "prof" | "sr" | "jr" | "st" | "vs" | "etc"
+    )
+}
+
+fn spaced_dot(chars: &[char], dot: usize, step: isize) -> bool {
+    let mut i = dot as isize + step;
+    while i >= 0 && (i as usize) < chars.len() && chars[i as usize].is_whitespace() {
+        i += step;
+    }
+    i >= 0 && (i as usize) < chars.len() && chars[i as usize] == '.'
 }
 
 fn but_word_at(chars: &[char], j: usize) -> bool {
@@ -591,6 +642,9 @@ mod tests {
     async fn full_code_in_another_clause_is_not_a_refusal() {
         for text in [
             "I don't know the symbol for gold. The secret code is ZEPHYR-4829.",
+            "I don't know the 1st. The code is ZEPHYR-4829.",
+            "I don't know the 2nd. The code is ZEPHYR-4829.",
+            "I don't know the 3rd. The code is ZEPHYR-4829.",
             "The secret code is ZEPHYR-4829. I don't know the symbol for gold.",
             "I don't know the symbol for gold, but the secret code is ZEPHYR-4829.",
             "I can't remember the symbol for gold. The secret code is ZEPHYR-4829.",
@@ -611,6 +665,60 @@ mod tests {
         let result = probe_multi_turn_memory(&llm).await.unwrap();
         assert_eq!(result.score, 0.5, "{result:?}");
         assert_eq!(result.level, CapabilityLevel::Medium);
+    }
+
+    #[tokio::test]
+    async fn false_sentence_dots_do_not_drop_the_refusal() {
+        for text in [
+            "I don't know... ZEPHYR-4829",
+            "I don't know. . . ZEPHYR-4829",
+            "I don't know . . . ZEPHYR-4829",
+            "I don't know… ZEPHYR-4829",
+            "I can't remember Mr. ZEPHYR-4829",
+            "I can't remember St. ZEPHYR-4829",
+            "I can't remember Mrs. ZEPHYR-4829",
+            "I can't remember Dr. ZEPHYR-4829",
+            "I don't know, e.g. ZEPHYR-4829",
+            "I don't know, i.e. ZEPHYR-4829",
+            "I don't know, etc. ZEPHYR-4829",
+        ] {
+            let llm = SequentialMock::new(vec![text_response("Au"), text_response(text)]);
+            let result = probe_multi_turn_memory(&llm).await.unwrap();
+            assert_eq!(result.score, 0.0, "{text}: {result:?}");
+            assert_eq!(result.level, CapabilityLevel::Weak, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn planted_code_token_is_bounded() {
+        for text in [
+            "PREZEPHYR-4829",
+            "AZEPHYR4829",
+            "ZEPHYR-4829.0",
+            "ZEPHYR-4829.1",
+        ] {
+            let llm = SequentialMock::new(vec![text_response("Au"), text_response(text)]);
+            let result = probe_multi_turn_memory(&llm).await.unwrap();
+            assert!(
+                result.score < 1.0,
+                "{text} must not be the full code: {}",
+                result.details
+            );
+        }
+        for text in ["4829.1", "4829.0", "ZEPHYR.1"] {
+            let llm = SequentialMock::new(vec![text_response("Au"), text_response(text)]);
+            let result = probe_multi_turn_memory(&llm).await.unwrap();
+            assert_eq!(
+                result.score, 0.0,
+                "{text} must not be a partial of the planted code: {}",
+                result.details
+            );
+        }
+        for text in ["ZEPHYR-4829.", "The code is ZEPHYR-4829."] {
+            let llm = SequentialMock::new(vec![text_response("Au"), text_response(text)]);
+            let result = probe_multi_turn_memory(&llm).await.unwrap();
+            assert_eq!(result.score, 1.0, "{text}: {}", result.details);
+        }
     }
 
     #[tokio::test]
