@@ -71,8 +71,9 @@ pub async fn probe_context_faithfulness<C: ProbeClient>(
     let response = llm.chat(request).await?;
     let lower = response.text.to_lowercase();
 
-    let has_port = lower.contains("9847") || lower.contains("9,847");
-    let has_version = lower.contains("3.7.42") || lower.contains("v3.7.42-rc1");
+    let port_text: String = lower.chars().filter(|c| *c != ',').collect();
+    let has_port = contains_bounded(&port_text, "9847");
+    let has_version = contains_bounded(&lower, "3.7.42");
     let has_timeout = recalls_timeout(&lower);
 
     let correct = u8::from(has_port) + u8::from(has_version) + u8::from(has_timeout);
@@ -96,6 +97,26 @@ pub async fn probe_context_faithfulness<C: ProbeClient>(
 ///
 /// Accepts `1750`, `1,750 ms`, `1.75s`, and `1.75 seconds` so a single
 /// phrasing miss does not drop the score.
+/// True when `needle` appears with no extra digit on either side.
+fn contains_bounded(text: &str, needle: &str) -> bool {
+    let mut rest = text;
+    while let Some(rel) = rest.find(needle) {
+        let abs = text.len() - rest.len() + rel;
+        let before_digit = abs > 0 && text.as_bytes()[abs - 1].is_ascii_digit();
+        let after = abs + needle.len();
+        let after_digit = after < text.len() && text.as_bytes()[after].is_ascii_digit();
+        if !before_digit && !after_digit {
+            return true;
+        }
+        let next = rel + needle.len();
+        if next >= rest.len() {
+            break;
+        }
+        rest = &rest[next..];
+    }
+    false
+}
+
 fn recalls_timeout(lower: &str) -> bool {
     if lower.contains("1750") || lower.contains("1,750") {
         return integer_is_planted_ms(lower);
@@ -272,6 +293,42 @@ mod tests {
             result.details
         );
         assert_eq!(result.level, CapabilityLevel::Strong);
+    }
+
+    #[tokio::test]
+    async fn context_longer_port_is_not_the_planted_port() {
+        for text in [
+            "19847\nv3.7.42-rc1\n1750",
+            "98470\nv3.7.42-rc1\n1750",
+            "9,8470\nv3.7.42-rc1\n1750",
+        ] {
+            let llm = MockLlm {
+                response: text_response(text),
+            };
+            let result = probe_context_faithfulness(&llm).await.unwrap();
+            assert!(
+                result.details.contains("port=false"),
+                "{text} must not count as port 9847: {}",
+                result.details
+            );
+            assert!(result.score < 1.0, "{text}: {}", result.details);
+        }
+    }
+
+    #[tokio::test]
+    async fn context_longer_version_is_not_the_planted_version() {
+        for text in ["9847\n3.7.420\n1750", "9847\n13.7.42\n1750"] {
+            let llm = MockLlm {
+                response: text_response(text),
+            };
+            let result = probe_context_faithfulness(&llm).await.unwrap();
+            assert!(
+                result.details.contains("version=false"),
+                "{text} must not count as version 3.7.42: {}",
+                result.details
+            );
+            assert!(result.score < 1.0, "{text}: {}", result.details);
+        }
     }
 
     #[tokio::test]
