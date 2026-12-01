@@ -7,6 +7,7 @@ mod code_syntax;
 mod context_faithfulness;
 mod context_ladder;
 mod edit_format;
+mod fact_number;
 mod json_output;
 mod max_output_tokens;
 mod max_tokens_compliance;

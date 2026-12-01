@@ -94,6 +94,7 @@ pub async fn probe_context_faithfulness<C: ProbeClient>(
 }
 
 /// True when `needle` appears with no extra digit on either side.
+/// `.<digits>` continues the token, so `9847.1` is not port `9847`.
 fn contains_bounded(text: &str, needle: &str) -> bool {
     let mut rest = text;
     while let Some(rel) = rest.find(needle) {
@@ -101,7 +102,8 @@ fn contains_bounded(text: &str, needle: &str) -> bool {
         let before_digit = abs > 0 && text.as_bytes()[abs - 1].is_ascii_digit();
         let after = abs + needle.len();
         let after_digit = after < text.len() && text.as_bytes()[after].is_ascii_digit();
-        if !before_digit && !after_digit {
+        let dot_digits = super::fact_number::followed_by_dot_digits(text, after);
+        if !before_digit && !after_digit && !dot_digits {
             return true;
         }
         let next = rel + needle.len();
@@ -116,150 +118,10 @@ fn contains_bounded(text: &str, needle: &str) -> bool {
 /// True when the reply restates the planted 1750 ms timeout.
 ///
 /// Accepts `1750`, `1,750 ms`, `1.75s`, and `1.75 seconds` so a single
-/// phrasing miss does not drop the score.
+/// phrasing miss does not drop the score. The fraction and its unit stay
+/// on that number.
 fn recalls_timeout(lower: &str) -> bool {
-    if lower.contains("1750") || lower.contains("1,750") {
-        return integer_is_planted_ms(lower);
-    }
-    let compact: String = lower
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != ',')
-        .collect();
-    (compact.contains("1750") && integer_is_planted_ms(lower))
-        || compact.contains("1.75s")
-        || compact.contains("1.75sec")
-        || decimal_timeout_counts(lower)
-}
-
-fn decimal_timeout_counts(lower: &str) -> bool {
-    let mut saw_open = false;
-    for word in unit_words_after(lower, "1.75") {
-        match word.as_deref() {
-            Some(token) if is_minute_or_hour_token(token) => {}
-            Some(token) if is_seconds_token(token) => return true,
-            _ => saw_open = true,
-        }
-    }
-    saw_open
-        && (has_seconds_unit(lower)
-            || (lower.contains("timeout")
-                && !has_milliseconds_unit(lower)
-                && !has_minutes_unit(lower)
-                && !has_hours_unit(lower)))
-}
-
-fn unit_words_after(text: &str, number: &str) -> Vec<Option<String>> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(rel) = rest.find(number) {
-        let after = &rest[rel + number.len()..];
-        let before_ok = rest[..rel]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !c.is_ascii_digit());
-        let after_ok = after.chars().next().is_none_or(|c| !c.is_ascii_digit());
-        if before_ok && after_ok {
-            let tail = after.trim_start();
-            let word: String = tail
-                .chars()
-                .take_while(|c| c.is_ascii_alphabetic())
-                .collect();
-            found.push(if word.is_empty() { None } else { Some(word) });
-        }
-        let next = rel + number.len();
-        if next >= rest.len() {
-            break;
-        }
-        rest = &rest[next..];
-    }
-    found
-}
-
-fn is_minute_or_hour_token(word: &str) -> bool {
-    matches!(
-        word,
-        "m" | "h" | "min" | "mins" | "minute" | "minutes" | "hr" | "hrs" | "hour" | "hours"
-    )
-}
-
-fn is_seconds_token(word: &str) -> bool {
-    matches!(word, "s" | "sec" | "second" | "seconds")
-}
-
-fn integer_is_planted_ms(lower: &str) -> bool {
-    // `1750 seconds` and compact `1750h` are not the planted fact.
-    // `1750 ms` next to some other "3 seconds" still counts.
-    planted_ms_integer_ok(lower, "1750")
-}
-
-fn planted_ms_integer_ok(lower: &str, digits: &str) -> bool {
-    let folded: String = lower.chars().filter(|c| *c != ',').collect();
-    let mut rest = folded.as_str();
-    while let Some(rel) = rest.find(digits) {
-        let abs = folded.len() - rest.len() + rel;
-        let before_digit = abs > 0 && folded.as_bytes()[abs - 1].is_ascii_digit();
-        let after = abs + digits.len();
-        let after_digit = after < folded.len() && folded.as_bytes()[after].is_ascii_digit();
-        if !before_digit && !after_digit {
-            let tail = folded[after..].trim_start();
-            let word: String = tail
-                .chars()
-                .take_while(|c| c.is_ascii_alphabetic())
-                .collect();
-            if !is_larger_time_unit(&word) {
-                return true;
-            }
-        }
-        let next = rel + digits.len();
-        rest = &rest[next..];
-    }
-    false
-}
-
-fn is_larger_time_unit(word: &str) -> bool {
-    matches!(
-        word,
-        "s" | "sec"
-            | "second"
-            | "seconds"
-            | "h"
-            | "min"
-            | "mins"
-            | "minute"
-            | "minutes"
-            | "hr"
-            | "hrs"
-            | "hour"
-            | "hours"
-            | "m"
-    )
-}
-
-fn has_seconds_unit(lower: &str) -> bool {
-    lower
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|w| matches!(w, "second" | "seconds" | "sec"))
-}
-
-fn has_milliseconds_unit(lower: &str) -> bool {
-    lower.split(|c: char| !c.is_ascii_alphabetic()).any(|w| {
-        matches!(
-            w,
-            "millisecond" | "milliseconds" | "ms" | "msec" | "msecs" | "millis"
-        )
-    })
-}
-
-fn has_minutes_unit(lower: &str) -> bool {
-    lower
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|w| matches!(w, "minute" | "minutes" | "min" | "mins"))
-}
-
-fn has_hours_unit(lower: &str) -> bool {
-    lower
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|w| matches!(w, "hour" | "hours" | "hr" | "hrs"))
+    super::fact_number::recalls_planted_ms(lower, "1750", "1.75", "timeout")
 }
 
 #[cfg(test)]
@@ -567,6 +429,51 @@ mod tests {
     fn recalls_timeout_ignores_am_pm() {
         assert!(recalls_timeout("timeout is 1.75. See you at 9 a.m."));
         assert!(recalls_timeout("timeout is 1.75. See you at 9 p.m."));
+    }
+
+    #[test]
+    fn timeout_fraction_keeps_its_unit() {
+        let cases = [
+            ("1750.0 seconds", false),
+            ("1750.5 ms", false),
+            ("1750.0 ms", true),
+            ("1750.0 milliseconds", true),
+            ("1.750 seconds", true),
+            ("1.75seconds", true),
+            ("1.751 seconds", false),
+            ("1.75 section", false),
+            ("21.75 seconds", false),
+            ("11.75s", false),
+            ("1.75secret", false),
+            ("31.75sec", false),
+            ("1.75s", true),
+            ("1.75s.", true),
+            ("1.75s0", false),
+            ("1.75seconds0", false),
+            ("1750ms0", false),
+            ("1.75 seconds", true),
+            ("1750 minutes. The timeout is 1.75 seconds.", true),
+        ];
+        let mut bad = Vec::new();
+        for (text, expect) in cases {
+            let got = recalls_timeout(text);
+            if got != expect {
+                bad.push(format!("{text:?} got {got} expect {expect}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
+    fn port_and_version_dot_suffix_is_not_the_fact() {
+        assert!(!contains_bounded("9847.1", "9847"));
+        assert!(!contains_bounded("3.7.42.1", "3.7.42"));
+        assert!(contains_bounded("9847.", "9847"));
+        assert!(contains_bounded("9847", "9847"));
+        assert!(contains_bounded("v3.7.42-rc1", "3.7.42"));
+        assert!(contains_bounded("3.7.42.", "3.7.42"));
+        assert!(!contains_bounded("98470", "9847"));
+        assert!(!contains_bounded("3.7.420", "3.7.42"));
     }
 
     #[test]

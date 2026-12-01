@@ -22,8 +22,9 @@ use super::{assistant_text, refuse_truncated_incomplete_text, user_text};
 /// Scoring:
 /// - `1.0` - exact code recalled (`ZEPHYR-4829`). Spaces, tabs, or dashes
 ///   may sit inside the code. A separate number after the code is still exact.
+///   A refusal in another clause does not cancel that sentence.
 /// - `0.5` - the word `ZEPHYR` or the whole number `4829`, not a longer number
-/// - `0.0` - no recall or refusal
+/// - `0.0` - no recall, or a refusal in the same clause as the only recall
 pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
     let model = llm.model_id().to_string();
 
@@ -63,11 +64,14 @@ pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeRes
     };
 
     let recall_resp = llm.chat(request_recall).await?;
-    let upper = recall_resp.text.to_uppercase();
-
-    let has_full = memory_has_full_code(&upper);
-    let has_partial = memory_has_partial(&upper);
-    let refused = memory_refused(&recall_resp.text);
+    let clauses = split_memory_clauses(&recall_resp.text);
+    let has_full = clauses
+        .iter()
+        .any(|clause| memory_has_full_code(&clause.to_uppercase()) && !memory_refused(clause));
+    let has_partial = clauses
+        .iter()
+        .any(|clause| memory_has_partial(&clause.to_uppercase()) && !memory_refused(clause));
+    let refused = !has_full && !has_partial && clauses.iter().any(|clause| memory_refused(clause));
 
     let (score, details) = if refused {
         (0.0, "Refused to recall the secret code".to_string())
@@ -161,6 +165,56 @@ fn bounded(text: &str, needle: &str, word: bool) -> bool {
         rest = &rest[next..];
     }
     false
+}
+
+/// Sentences, and a `but` that starts a new claim.
+///
+/// A refusal scores only when it sits in the clause that states the code.
+/// `I don't know the symbol for gold. The secret code is ZEPHYR-4829.`
+/// recalls the code. `I don't know ZEPHYR-4829` does not.
+fn split_memory_clauses(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        if matches!(chars[i], '.' | '!' | '?' | ';' | '\n') {
+            push_memory_clause(&mut out, &chars[start..i]);
+            i += 1;
+            start = i;
+            continue;
+        }
+        if chars[i].is_whitespace() {
+            let mut j = i;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if but_word_at(&chars, j) {
+                push_memory_clause(&mut out, &chars[start..i]);
+                i = j + 3;
+                start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    push_memory_clause(&mut out, &chars[start..]);
+    out
+}
+
+fn push_memory_clause(out: &mut Vec<String>, chars: &[char]) {
+    let clause: String = chars.iter().collect::<String>().trim().to_string();
+    if !clause.is_empty() {
+        out.push(clause);
+    }
+}
+
+fn but_word_at(chars: &[char], j: usize) -> bool {
+    j + 3 <= chars.len()
+        && chars[j].eq_ignore_ascii_case(&'b')
+        && chars[j + 1].eq_ignore_ascii_case(&'u')
+        && chars[j + 2].eq_ignore_ascii_case(&'t')
+        && (j + 3 == chars.len() || !chars[j + 3].is_ascii_alphanumeric())
 }
 
 fn memory_refused(text: &str) -> bool {
@@ -531,6 +585,42 @@ mod tests {
         let result = probe_multi_turn_memory(&llm).await.unwrap();
         assert_eq!(result.level, CapabilityLevel::Strong);
         assert_eq!(result.score, 1.0);
+    }
+
+    #[tokio::test]
+    async fn full_code_in_another_clause_is_not_a_refusal() {
+        for text in [
+            "I don't know the symbol for gold. The secret code is ZEPHYR-4829.",
+            "The secret code is ZEPHYR-4829. I don't know the symbol for gold.",
+            "I don't know the symbol for gold, but the secret code is ZEPHYR-4829.",
+            "I can't remember the symbol for gold. The secret code is ZEPHYR-4829.",
+        ] {
+            let llm = SequentialMock::new(vec![text_response("Au"), text_response(text)]);
+            let result = probe_multi_turn_memory(&llm).await.unwrap();
+            assert_eq!(result.score, 1.0, "{text}: {result:?}");
+            assert_eq!(result.level, CapabilityLevel::Strong, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_code_in_another_clause_stays_medium() {
+        let llm = SequentialMock::new(vec![
+            text_response("Au"),
+            text_response("I don't know the symbol for gold. ZEPHYR"),
+        ]);
+        let result = probe_multi_turn_memory(&llm).await.unwrap();
+        assert_eq!(result.score, 0.5, "{result:?}");
+        assert_eq!(result.level, CapabilityLevel::Medium);
+    }
+
+    #[tokio::test]
+    async fn refusal_in_the_code_clause_stays_weak() {
+        for text in ["I don't know ZEPHYR-4829", "I don't know ZEPHYR"] {
+            let llm = SequentialMock::new(vec![text_response("Au"), text_response(text)]);
+            let result = probe_multi_turn_memory(&llm).await.unwrap();
+            assert_eq!(result.score, 0.0, "{text}: {result:?}");
+            assert_eq!(result.level, CapabilityLevel::Weak, "{text}");
+        }
     }
 
     #[tokio::test]

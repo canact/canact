@@ -207,36 +207,9 @@ fn fold_marker(s: &str) -> String {
         .collect()
 }
 
-/// `needle` is present and not glued to a longer letter or digit.
+/// `needle` is present and not glued to a longer letter, digit, or `.<digits>`.
 fn contains_bounded(hay: &str, needle: &str) -> bool {
-    contains_bounded_if(hay, needle, |c| c.is_ascii_alphanumeric())
-}
-
-/// `needle` is present and not glued to another digit. A following unit
-/// such as `ms` still counts.
-fn contains_digit_bounded(hay: &str, needle: &str) -> bool {
-    contains_bounded_if(hay, needle, |c| c.is_ascii_digit())
-}
-
-fn contains_bounded_if(hay: &str, needle: &str, continues: impl Fn(char) -> bool) -> bool {
-    if needle.is_empty() {
-        return false;
-    }
-    let mut rest = hay;
-    let mut offset = 0;
-    while let Some(rel) = rest.find(needle) {
-        let abs = offset + rel;
-        let after = abs + needle.len();
-        let before_ok = hay[..abs].chars().next_back().is_none_or(|c| !continues(c));
-        let after_ok = hay[after..].chars().next().is_none_or(|c| !continues(c));
-        if before_ok && after_ok {
-            return true;
-        }
-        let next = rel + needle.len();
-        offset += next;
-        rest = &rest[next..];
-    }
-    false
+    super::fact_number::contains_alnum_bounded(hay, needle)
 }
 
 fn recalls_warehouse(text: &str) -> bool {
@@ -259,158 +232,7 @@ fn recalls_protocol(text: &str) -> bool {
 
 fn recalls_heartbeat(text: &str) -> bool {
     let owned = text.to_lowercase();
-    let lower = owned.as_str();
-    if contains_digit_bounded(lower, FACT_HEARTBEAT) || contains_digit_bounded(lower, "2,840") {
-        return integer_is_planted_ms(lower);
-    }
-    let compact: String = lower
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != ',')
-        .collect();
-    (contains_bounded(&compact, FACT_HEARTBEAT) && integer_is_planted_ms(lower))
-        || contains_bounded(&compact, "2.84s")
-        || contains_bounded(&compact, "2.84sec")
-        || decimal_heartbeat_counts(lower)
-}
-
-/// `2.84 m` and `2.84 h` are not seconds when that token is on `2.84`.
-/// An `m` or `h` on another token is not that unit.
-fn decimal_heartbeat_counts(lower: &str) -> bool {
-    let mut saw_open = false;
-    for word in unit_words_after(lower, "2.84") {
-        match word.as_deref() {
-            Some(token) if is_minute_or_hour_token(token) => {}
-            Some(token) if is_seconds_token(token) => return true,
-            _ => saw_open = true,
-        }
-    }
-    saw_open
-        && (has_seconds_unit(lower)
-            || (lower.contains("heartbeat")
-                && !has_milliseconds_unit(lower)
-                && !has_minutes_unit(lower)
-                && !has_hours_unit(lower)))
-}
-
-fn unit_words_after(text: &str, number: &str) -> Vec<Option<String>> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    let mut offset = 0;
-    while let Some(rel) = rest.find(number) {
-        let abs = offset + rel;
-        let after = abs + number.len();
-        let before_ok = text[..abs]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !c.is_ascii_alphanumeric());
-        let after_ok = text[after..]
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_ascii_alphanumeric());
-        if before_ok && after_ok {
-            let tail = text[after..].trim_start();
-            let word: String = tail
-                .chars()
-                .take_while(|c| c.is_ascii_alphabetic())
-                .collect();
-            found.push(if word.is_empty() { None } else { Some(word) });
-        }
-        let next = rel + number.len();
-        if next >= rest.len() {
-            break;
-        }
-        offset += next;
-        rest = &rest[next..];
-    }
-    found
-}
-
-fn is_minute_or_hour_token(word: &str) -> bool {
-    matches!(
-        word,
-        "m" | "h" | "min" | "mins" | "minute" | "minutes" | "hr" | "hrs" | "hour" | "hours"
-    )
-}
-
-fn is_seconds_token(word: &str) -> bool {
-    matches!(word, "s" | "sec" | "second" | "seconds")
-}
-
-fn integer_is_planted_ms(lower: &str) -> bool {
-    // `2840 seconds`, compact `2840h`, and compact `2840m` / `2840 m`
-    // are not the planted fact. `2840 ms` next to a different "3 seconds"
-    // timeout still counts.
-    planted_ms_integer_ok(lower, FACT_HEARTBEAT)
-}
-
-fn planted_ms_integer_ok(lower: &str, digits: &str) -> bool {
-    let folded: String = lower.chars().filter(|c| *c != ',').collect();
-    let mut rest = folded.as_str();
-    while let Some(rel) = rest.find(digits) {
-        let abs = folded.len() - rest.len() + rel;
-        let before_digit = abs > 0 && folded.as_bytes()[abs - 1].is_ascii_digit();
-        let after = abs + digits.len();
-        let after_digit = after < folded.len() && folded.as_bytes()[after].is_ascii_digit();
-        if !before_digit && !after_digit {
-            let tail = folded[after..].trim_start();
-            let word: String = tail
-                .chars()
-                .take_while(|c| c.is_ascii_alphabetic())
-                .collect();
-            if !is_larger_time_unit(&word) {
-                return true;
-            }
-        }
-        let next = rel + digits.len();
-        rest = &rest[next..];
-    }
-    false
-}
-
-fn is_larger_time_unit(word: &str) -> bool {
-    matches!(
-        word,
-        "s" | "sec"
-            | "second"
-            | "seconds"
-            | "h"
-            | "m"
-            | "min"
-            | "mins"
-            | "minute"
-            | "minutes"
-            | "hr"
-            | "hrs"
-            | "hour"
-            | "hours"
-    )
-}
-
-fn has_seconds_unit(lower: &str) -> bool {
-    lower
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|w| matches!(w, "second" | "seconds" | "sec"))
-}
-
-fn has_milliseconds_unit(lower: &str) -> bool {
-    lower.split(|c: char| !c.is_ascii_alphabetic()).any(|w| {
-        matches!(
-            w,
-            "millisecond" | "milliseconds" | "ms" | "msec" | "msecs" | "millis"
-        )
-    })
-}
-
-fn has_minutes_unit(lower: &str) -> bool {
-    lower
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|w| matches!(w, "minute" | "minutes" | "min" | "mins"))
-}
-
-fn has_hours_unit(lower: &str) -> bool {
-    lower
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|w| matches!(w, "hour" | "hours" | "hr" | "hrs"))
+    super::fact_number::recalls_planted_ms(&owned, FACT_HEARTBEAT, "2.84", "heartbeat")
 }
 
 fn estimate_tokens(chars: usize) -> u32 {
@@ -709,6 +531,66 @@ mod tests {
             count_recalled_facts("WH-4481\nproto-9.2.11\n2840 ms. The mast is 3 m."),
             3
         );
+    }
+
+    #[test]
+    fn heartbeat_fraction_keeps_its_unit() {
+        let cases = [
+            ("2840.0 seconds", false),
+            ("2840.0 minutes", false),
+            ("2,840.0 hours", false),
+            ("2840.5 ms", false),
+            ("2840.0 ms", true),
+            ("2840.0 milliseconds", true),
+            ("2840.", true),
+            ("2840. The mast is 3 m.", true),
+            ("2840. seconds", false),
+            ("2.84seconds", true),
+            ("2.840 seconds", true),
+            ("2.84 seconds", true),
+            ("2.841 seconds", false),
+            ("2.84s.", true),
+            ("2.84s.0", false),
+            ("2.84s0", false),
+            ("2.84seconds0", false),
+            ("2840ms0", false),
+            ("2840.0 ms.1", false),
+            ("12.84 seconds", false),
+            ("2.84 section", false),
+            ("2840 minutes. The interval is 2.84 seconds.", true),
+        ];
+        let mut bad = Vec::new();
+        for (text, expect) in cases {
+            let got = recalls_heartbeat(text);
+            if got != expect {
+                bad.push(format!("{text:?} got {got} expect {expect}"));
+            }
+        }
+        let hits = count_recalled_facts("WH-4481\nproto-9.2.11\n2840.0 seconds");
+        if hits != 2 {
+            bad.push(format!("ladder hits {hits} expect 2"));
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
+    fn marker_dot_suffix_is_not_the_fact() {
+        assert!(!recalls_warehouse("WH-4481.0"));
+        assert!(!recalls_warehouse("WH-4481.5"));
+        assert!(recalls_warehouse("WH-4481."));
+        assert!(recalls_warehouse("WH-4481"));
+        assert!(!recalls_protocol("proto-9.2.11.1"));
+        assert!(!recalls_protocol("9.2.11.0"));
+        assert!(recalls_protocol("proto-9.2.11."));
+        assert!(recalls_protocol("9.2.11"));
+        assert!(!recalls_protocol("proto-9.2.110"));
+        assert!(!recalls_warehouse("WH-44810"));
+        assert_eq!(
+            count_recalled_facts("WH-4481.0\nproto-9.2.11.1\n2840"),
+            1,
+            "only the bare heartbeat is a planted fact"
+        );
+        assert_eq!(count_recalled_facts("WH-4481.\nproto-9.2.11.\n2840"), 3);
     }
 
     #[test]
