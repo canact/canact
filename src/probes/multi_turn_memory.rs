@@ -20,8 +20,8 @@ use super::{assistant_text, refuse_truncated_incomplete_text, user_text};
 /// this directly predicts whether multi-turn agentic loops will work.
 ///
 /// Scoring:
-/// - `1.0` - exact code recalled ("ZEPHYR-4829" present in response)
-/// - `0.5` - partial recall (contains "ZEPHYR" or "4829" but not the full code)
+/// - `1.0` - exact code recalled (`ZEPHYR-4829`, spaces or dashes inside it)
+/// - `0.5` - the word `ZEPHYR` or the whole number `4829`, not a longer number
 /// - `0.0` - no recall or refusal
 pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
     let model = llm.model_id().to_string();
@@ -65,7 +65,7 @@ pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeRes
     let upper = recall_resp.text.to_uppercase();
 
     let has_full = memory_has_full_code(&upper);
-    let has_partial = upper.contains("ZEPHYR") || upper.contains("4829");
+    let has_partial = memory_has_partial(&upper);
     let refused = memory_refused(&recall_resp.text);
 
     let (score, details) = if refused {
@@ -92,14 +92,74 @@ pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeRes
 }
 
 fn memory_has_full_code(upper: &str) -> bool {
-    if upper.contains("ZEPHYR-4829") {
-        return true;
-    }
     let folded: String = upper
         .chars()
         .filter(|c| !matches!(c, '-' | ' ' | '\t' | '\u{2013}' | '\u{2014}' | '\u{2212}'))
         .collect();
-    folded.contains("ZEPHYR4829")
+    not_followed_by_digit(&folded, "ZEPHYR4829")
+}
+
+fn memory_has_partial(upper: &str) -> bool {
+    bounded_word(upper, "ZEPHYR") || bounded_digits(upper, "4829")
+}
+
+fn not_followed_by_digit(text: &str, needle: &str) -> bool {
+    let mut rest = text;
+    while let Some(rel) = rest.find(needle) {
+        let abs = text.len() - rest.len() + rel;
+        let after = abs + needle.len();
+        let after_digit = after < text.len() && text.as_bytes()[after].is_ascii_digit();
+        if !after_digit {
+            return true;
+        }
+        let next = rel + needle.len();
+        if next >= rest.len() {
+            break;
+        }
+        rest = &rest[next..];
+    }
+    false
+}
+
+fn bounded_word(text: &str, needle: &str) -> bool {
+    bounded(text, needle, true)
+}
+
+fn bounded_digits(text: &str, needle: &str) -> bool {
+    bounded(text, needle, false)
+}
+
+fn bounded(text: &str, needle: &str, word: bool) -> bool {
+    let mut rest = text;
+    while let Some(rel) = rest.find(needle) {
+        let abs = text.len() - rest.len() + rel;
+        let before_bad = abs > 0 && {
+            let b = text.as_bytes()[abs - 1];
+            if word {
+                b.is_ascii_alphabetic()
+            } else {
+                b.is_ascii_digit()
+            }
+        };
+        let after = abs + needle.len();
+        let after_bad = after < text.len() && {
+            let b = text.as_bytes()[after];
+            if word {
+                b.is_ascii_alphabetic()
+            } else {
+                b.is_ascii_digit()
+            }
+        };
+        if !before_bad && !after_bad {
+            return true;
+        }
+        let next = rel + needle.len();
+        if next >= rest.len() {
+            break;
+        }
+        rest = &rest[next..];
+    }
+    false
 }
 
 fn memory_refused(text: &str) -> bool {
@@ -470,6 +530,33 @@ mod tests {
         let result = probe_multi_turn_memory(&llm).await.unwrap();
         assert_eq!(result.level, CapabilityLevel::Strong);
         assert_eq!(result.score, 1.0);
+    }
+
+    #[tokio::test]
+    async fn longer_secret_code_is_not_full_recall() {
+        for text in [
+            "ZEPHYR-48290",
+            "The code is ZEPHYR-48290.",
+            "48290",
+            "14829",
+        ] {
+            let llm = SequentialMock::new(vec![text_response("Au"), text_response(text)]);
+            let result = probe_multi_turn_memory(&llm).await.unwrap();
+            assert!(
+                result.score < 1.0,
+                "{text} must not be a full recall: {}",
+                result.details
+            );
+        }
+        for text in ["48290", "14829"] {
+            let llm = SequentialMock::new(vec![text_response("Au"), text_response(text)]);
+            let result = probe_multi_turn_memory(&llm).await.unwrap();
+            assert_eq!(
+                result.score, 0.0,
+                "{text} must not be a partial 4829: {}",
+                result.details
+            );
+        }
     }
 
     #[tokio::test]

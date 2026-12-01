@@ -1599,6 +1599,9 @@ pub fn current_grader_version(name: &str) -> u32 {
         // 6: `19847` and `98470` are not port 9847. `3.7.420` and
         // `13.7.42` are not version 3.7.42. `9,847` and `v3.7.42-rc1` stay.
         "context_faithfulness" => 6,
+        // 2: ZEPHYR-48290 is not the code ZEPHYR-4829, and 48290 is not
+        // a partial 4829. A spaced or dashed ZEPHYR-4829 stays Strong.
+        "multi_turn_memory" => 2,
         // 3: probe image is 32x32 (1024 pixels). Epoch 2 scored the 16x16 image.
         // 4: `can't really see` and `cannot quite see` are see-denials.
         // `I don't see BL` stays Weak. A font hedge stays Strong.
@@ -1849,6 +1852,43 @@ mod tests {
                 .starts_with("Not probed"),
             "{}",
             entry.profile.instruction_following.details
+        );
+        assert_eq!(entry.profile.code_syntax.details, "kept");
+    }
+
+    #[test]
+    fn multi_turn_memory_grader_epoch_2_resets_an_epoch_1_row() {
+        let mut cache = ProbeCache::default();
+        let mut profile = CapabilityProfile::unprobed("m", "local");
+        profile.multi_turn_memory.details = "Full code recalled: ZEPHYR-4829".to_owned();
+        profile.multi_turn_memory.level = CapabilityLevel::Strong;
+        profile.multi_turn_memory.score = 1.0;
+        profile.code_syntax.details = "kept".to_owned();
+        cache.put(profile).expect("put");
+        let entry = cache.profiles.values_mut().next().expect("row");
+        entry
+            .grader_versions
+            .insert("multi_turn_memory".to_owned(), 1);
+        entry.grader_versions.insert("code_syntax".to_owned(), 12);
+        entry.profile.multi_turn_memory.details = "Full code recalled: ZEPHYR-4829".to_owned();
+        entry.profile.multi_turn_memory.level = CapabilityLevel::Strong;
+        entry.profile.multi_turn_memory.score = 1.0;
+        entry.profile.code_syntax.details = "kept".to_owned();
+        assert!(cache.migrate_stale_grader_versions());
+        let entry = cache.profiles.values().next().expect("row");
+        assert_eq!(
+            entry.grader_versions.get("multi_turn_memory").copied(),
+            Some(2)
+        );
+        assert_eq!(entry.grader_versions.get("code_syntax").copied(), Some(12));
+        assert!(
+            entry
+                .profile
+                .multi_turn_memory
+                .details
+                .starts_with("Not probed"),
+            "{}",
+            entry.profile.multi_turn_memory.details
         );
         assert_eq!(entry.profile.code_syntax.details, "kept");
     }
