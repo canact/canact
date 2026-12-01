@@ -1567,11 +1567,13 @@ fn key_knobs_match_suite(
 /// that block. Epoch 3 keeps a split rename only when each half is
 /// paired inside one block. Epoch 2 ignores a syntax mark that sits
 /// inside a string.
-/// `context_faithfulness` 7 rejects compact `2840m` and `2840 m`, and
-/// rejects `2.84 m` or `2.84 h` only when that token is on `2.84`.
-/// `2840`, `2840 ms`, and `2.84s` stay. An `m` or `h` on another token
-/// does not clear the hit. Epoch 3 counts `2840 ms` when the reply also
-/// mentions some other number of seconds. `2840 seconds` stays out.
+/// `context_faithfulness` 7 grades the ladder facts `WH-4481`,
+/// `proto-9.2.11`, and heartbeat `2840` / `2.84`. Compact `2840m`
+/// and `2840 m` are minutes. `2.84 m` or `2.84 h` on that number is
+/// not `2840` ms. `2840`, `2840 ms`, and `2.84s` stay. An `m` or `h`
+/// on another token does not clear the hit. Epoch 3 counts `2840 ms`
+/// when the reply also mentions some other number of seconds.
+/// `2840 seconds` stays out.
 /// `vision` 5 treats `I can make out BL` as a read. A process-images
 /// refusal that names BL is not Strong. `not BL` is not a read.
 /// `code_syntax` 12 counts a method call and an attribute or
@@ -1595,11 +1597,9 @@ pub fn current_grader_version(name: &str) -> u32 {
         // 2: derived from ladder recall. 3: the unit has to follow the
         // planted integer. `2840 ms` plus "3 seconds" stays a hit.
         // `2840 seconds` does not.
-        // 4: compact `2840h` and `1750h` are hours, same as `2840 hours`.
-        // 5: compact `1750m` and `1.75m` are minutes, and `1.75h` is
-        // hours. `1750 ms` and `1.75s` stay.
-        // 6: `19847` and `98470` are not port 9847. `3.7.420` and
-        // `13.7.42` are not version 3.7.42. `9,847` and `v3.7.42-rc1` stay.
+        // 4: compact `2840h` is hours, same as `2840 hours`.
+        // 5 and 6: older rules for a probe the suite does not grade.
+        // The suite grades WH-4481, proto-9.2.11, and heartbeat 2840.
         // 7: compact `2840m` and `2840 m` are minutes. `2.84 m` or
         // `2.84 h` on that number is not 2840 ms. `2840`, `2840 ms`,
         // and `2.84s` stay. An `m` or `h` on a different token does
