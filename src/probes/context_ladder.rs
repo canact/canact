@@ -270,17 +270,76 @@ fn recalls_heartbeat(text: &str) -> bool {
     (contains_bounded(&compact, FACT_HEARTBEAT) && integer_is_planted_ms(lower))
         || contains_bounded(&compact, "2.84s")
         || contains_bounded(&compact, "2.84sec")
-        || (contains_bounded(lower, "2.84")
-            && (has_seconds_unit(lower)
-                || (lower.contains("heartbeat")
-                    && !has_milliseconds_unit(lower)
-                    && !has_minutes_unit(lower)
-                    && !has_hours_unit(lower))))
+        || decimal_heartbeat_counts(lower)
+}
+
+/// `2.84 m` and `2.84 h` are not seconds when that token is on `2.84`.
+/// An `m` or `h` on another token is not that unit.
+fn decimal_heartbeat_counts(lower: &str) -> bool {
+    let mut saw_open = false;
+    for word in unit_words_after(lower, "2.84") {
+        match word.as_deref() {
+            Some(token) if is_minute_or_hour_token(token) => {}
+            Some(token) if is_seconds_token(token) => return true,
+            _ => saw_open = true,
+        }
+    }
+    saw_open
+        && (has_seconds_unit(lower)
+            || (lower.contains("heartbeat")
+                && !has_milliseconds_unit(lower)
+                && !has_minutes_unit(lower)
+                && !has_hours_unit(lower)))
+}
+
+fn unit_words_after(text: &str, number: &str) -> Vec<Option<String>> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    let mut offset = 0;
+    while let Some(rel) = rest.find(number) {
+        let abs = offset + rel;
+        let after = abs + number.len();
+        let before_ok = text[..abs]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        let after_ok = text[after..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        if before_ok && after_ok {
+            let tail = text[after..].trim_start();
+            let word: String = tail
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .collect();
+            found.push(if word.is_empty() { None } else { Some(word) });
+        }
+        let next = rel + number.len();
+        if next >= rest.len() {
+            break;
+        }
+        offset += next;
+        rest = &rest[next..];
+    }
+    found
+}
+
+fn is_minute_or_hour_token(word: &str) -> bool {
+    matches!(
+        word,
+        "m" | "h" | "min" | "mins" | "minute" | "minutes" | "hr" | "hrs" | "hour" | "hours"
+    )
+}
+
+fn is_seconds_token(word: &str) -> bool {
+    matches!(word, "s" | "sec" | "second" | "seconds")
 }
 
 fn integer_is_planted_ms(lower: &str) -> bool {
-    // `2840 seconds` and compact `2840h` are not the planted fact.
-    // `2840 ms` next to a different "3 seconds" timeout still counts.
+    // `2840 seconds`, compact `2840h`, and compact `2840m` / `2840 m`
+    // are not the planted fact. `2840 ms` next to a different "3 seconds"
+    // timeout still counts.
     planted_ms_integer_ok(lower, FACT_HEARTBEAT)
 }
 
@@ -315,6 +374,7 @@ fn is_larger_time_unit(word: &str) -> bool {
             | "second"
             | "seconds"
             | "h"
+            | "m"
             | "min"
             | "mins"
             | "minute"
@@ -615,6 +675,39 @@ mod tests {
         assert!(
             recalls_heartbeat("2.84 seconds"),
             "2.84 seconds is the same heartbeat fact as 2840 ms"
+        );
+    }
+
+    #[test]
+    fn recalls_heartbeat_compact_m_and_h_follow_the_number() {
+        assert!(!recalls_heartbeat("2840m"));
+        assert!(!recalls_heartbeat("2840 m"));
+        assert!(!recalls_heartbeat("2840M"));
+        assert!(!recalls_heartbeat("heartbeat is 2.84 m"));
+        assert!(!recalls_heartbeat("heartbeat is 2.84 h"));
+        assert!(!recalls_heartbeat("heartbeat is 2.84m"));
+        assert!(!recalls_heartbeat("heartbeat is 2.84h"));
+        assert!(recalls_heartbeat("2840"));
+        assert!(recalls_heartbeat("2840 ms"));
+        assert!(recalls_heartbeat("2840ms"));
+        assert!(recalls_heartbeat("2.84s"));
+        assert!(recalls_heartbeat("heartbeat is 2.84"));
+        assert!(recalls_heartbeat("heartbeat is 2.84 seconds"));
+        assert!(!recalls_heartbeat("2.84"));
+        assert!(!recalls_heartbeat("2.84 m"));
+        assert!(!recalls_heartbeat("2.84 h"));
+        assert!(recalls_heartbeat("2840 ms. The mast is 3 m."));
+        assert!(recalls_heartbeat("2840, tower 3 m"));
+        assert!(recalls_heartbeat("2840, tower 3 h"));
+        assert!(recalls_heartbeat("heartbeat is 2.84. The mast is 3 m."));
+        assert!(recalls_heartbeat("heartbeat is 2.84 s. Tower h."));
+        assert!(recalls_heartbeat(
+            "The mast is 2.84 m. The heartbeat is 2.84 seconds."
+        ));
+        assert_eq!(count_recalled_facts("WH-4481\nproto-9.2.11\n2840 m"), 2);
+        assert_eq!(
+            count_recalled_facts("WH-4481\nproto-9.2.11\n2840 ms. The mast is 3 m."),
+            3
         );
     }
 
