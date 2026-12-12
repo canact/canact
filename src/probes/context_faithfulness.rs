@@ -100,10 +100,11 @@ fn contains_bounded(text: &str, needle: &str) -> bool {
     while let Some(rel) = rest.find(needle) {
         let abs = text.len() - rest.len() + rel;
         let before_digit = abs > 0 && text.as_bytes()[abs - 1].is_ascii_digit();
+        let before_dot = super::fact_number::preceded_by_dot(text, abs);
         let after = abs + needle.len();
         let after_digit = after < text.len() && text.as_bytes()[after].is_ascii_digit();
         let dot_digits = super::fact_number::followed_by_dot_digits(text, after);
-        if !before_digit && !after_digit && !dot_digits {
+        if !before_digit && !before_dot && !after_digit && !dot_digits {
             return true;
         }
         let next = rel + needle.len();
@@ -509,6 +510,9 @@ mod tests {
         assert!(contains_bounded("3.7.42.", "3.7.42"));
         assert!(!contains_bounded("98470", "9847"));
         assert!(!contains_bounded("3.7.420", "3.7.42"));
+        assert!(!contains_bounded("v10.3.7.42-rc1", "3.7.42"));
+        assert!(!contains_bounded("3.3.7.42", "3.7.42"));
+        assert!(!contains_bounded("0.9847", "9847"));
     }
 
     #[test]
