@@ -3,6 +3,14 @@
 release-please writes version headings from conventional commit
 titles on `main`. Do not keep an Unreleased section.
 
+## [0.12.12](https://github.com/canact/canact/compare/v0.12.11...v0.12.12) (2026-12-12)
+
+
+### Bug Fixes
+
+* keep a sentence period from gluing the warehouse code ([#464](https://github.com/canact/canact/issues/464)) ([6790a66](https://github.com/canact/canact/commit/6790a6622d02c4e91cb8edb8b43caad5fa07a1bf))
+* keep ladder recall and reject dotted prefixes ([#462](https://github.com/canact/canact/issues/462)) ([6966e70](https://github.com/canact/canact/commit/6966e7007d9a244532cd14a90261a70d369372a3))
+
 ## [0.12.11](https://github.com/canact/canact/compare/v0.12.10...v0.12.11) (2026-12-01)
 
 
