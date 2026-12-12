@@ -208,9 +208,26 @@ pub fn faithfulness_from_ladder(ladder: &ContextLadder) -> crate::types::ProbeRe
 }
 
 fn fold_marker(s: &str) -> String {
-    s.chars()
-        .filter(|c| !matches!(c, '-' | ' ' | '\t' | '\u{2013}' | '\u{2014}' | '\u{2212}'))
-        .collect()
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '.' {
+            let mut broke = false;
+            while matches!(chars.peek(), Some(' ' | '\t')) {
+                chars.next();
+                broke = true;
+            }
+            // Spaces are removed below. A sentence period must not
+            // become a dotted prefix on the next token.
+            out.push(if broke { '\n' } else { '.' });
+            continue;
+        }
+        if matches!(c, '-' | ' ' | '\t' | '\u{2013}' | '\u{2014}' | '\u{2212}') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// `needle` is present and not glued to a longer letter, digit, or `.<digits>`.
@@ -653,6 +670,22 @@ mod tests {
         assert!(
             recalls_all_facts("WH-4481\n9.2.11\n2840"),
             "bare 9.2.11 with warehouse and heartbeat must count"
+        );
+    }
+
+    #[test]
+    fn sentence_period_before_warehouse_still_counts() {
+        assert!(recalls_warehouse("Done. WH-4481"));
+        assert!(recalls_warehouse("e.g. WH-4481"));
+        assert!(recalls_warehouse("Done.  WH 4481"));
+        assert!(recalls_warehouse("Done.\tWH-4481"));
+        assert!(
+            !recalls_warehouse("done.WH-4481"),
+            "a dot glued to the code is still a different token"
+        );
+        assert_eq!(
+            count_recalled_facts("Done. WH-4481\nProtocol proto-9.2.11.\n2840 ms."),
+            3
         );
     }
 
