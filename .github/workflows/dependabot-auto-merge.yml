@@ -78,7 +78,7 @@ jobs:
               fi
             fi
           elif [ -n "${TYPE}" ]; then
-            if [ "${TYPE}" != "version-update:semver-major" ] || printf '%s' "$PREV" | grep -Eq '^[0-9a-f]{40}$'; then
+            if [ "${TYPE}" != "version-update:semver-major" ] || grep -Eq '^[0-9a-f]{40}$' <<< "$PREV"; then
               real=false
             fi
           fi
