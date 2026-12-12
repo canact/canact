@@ -54,8 +54,9 @@ fn contains_bounded_if(
         let after = abs + needle.len();
         let before_ok = hay[..abs].chars().next_back().is_none_or(|c| !continues(c));
         let after_ok = hay[after..].chars().next().is_none_or(|c| !continues(c));
+        let dot_prefix = reject_dot_digits && preceded_by_dot(hay, abs);
         let dot_digits = reject_dot_digits && followed_by_dot_digits(hay, after);
-        if before_ok && after_ok && !dot_digits {
+        if before_ok && after_ok && !dot_prefix && !dot_digits {
             return true;
         }
         let next = rel + needle.len();
@@ -63,6 +64,12 @@ fn contains_bounded_if(
         rest = &rest[next..];
     }
     false
+}
+
+/// `.` immediately before `at` continues a longer dotted token.
+/// `proto-1.9.2.11` is not protocol `9.2.11`. A sentence space is not.
+pub(crate) fn preceded_by_dot(hay: &str, at: usize) -> bool {
+    at > 0 && hay.as_bytes()[at - 1] == b'.'
 }
 
 pub(crate) fn followed_by_dot_digits(hay: &str, after: usize) -> bool {
@@ -96,7 +103,10 @@ fn integer_is_planted_ms(lower: &str, digits: &str) -> bool {
         let abs = folded.len() - rest.len() + rel;
         let before_digit = abs > 0 && folded.as_bytes()[abs - 1].is_ascii_digit();
         let after = abs + digits.len();
-        if !before_digit && let Some(unit_at) = integer_unit_index(&folded, after) {
+        if !before_digit
+            && !preceded_by_dot(&folded, abs)
+            && let Some(unit_at) = integer_unit_index(&folded, after)
+        {
             let attached = attached_word(&folded, unit_at);
             let continued =
                 !attached.word.is_empty() && unit_token_continues(&folded, attached.end);
@@ -156,7 +166,7 @@ fn decimal_seconds_counts(lower: &str, stem: &str, context: &str) -> bool {
             .chars()
             .next_back()
             .is_none_or(|c| !c.is_ascii_alphanumeric());
-        if before_ok {
+        if before_ok && !preceded_by_dot(lower, abs) {
             let after_stem = abs + stem.len();
             let (unit_at, keep) = decimal_tail(lower, after_stem);
             if keep {

@@ -106,8 +106,8 @@ pub async fn probe_effective_context_tokens<C: ProbeClient>(
                         recall_hits,
                     };
                 }
-                recall_hits = count_recalled_facts(&response.text);
-                if recall_hits < 3 {
+                let hits = count_recalled_facts(&response.text);
+                if hits < 3 {
                     let error = if response.finish == ProbeFinish::Length {
                         Err(ProbeError::Transient(
                             "response truncated before context recall".into(),
@@ -115,12 +115,18 @@ pub async fn probe_effective_context_tokens<C: ProbeClient>(
                     } else {
                         Ok(())
                     };
+                    // A finished miss is the score. A truncated later rung
+                    // is an error and keeps the last passing recall.
+                    if error.is_ok() || best.is_none() {
+                        recall_hits = hits;
+                    }
                     return ContextLadder {
                         tokens: best,
                         error,
                         recall_hits,
                     };
                 }
+                recall_hits = hits;
                 best = Some(rung);
             }
             Err(err) => {
@@ -660,7 +666,15 @@ mod tests {
         assert!(!recalls_warehouse("WH-44810"));
         assert!(recalls_warehouse("WH-4481"));
         assert!(!recalls_protocol("19.2.11"));
+        assert!(!recalls_protocol("proto-1.9.2.11"));
+        assert!(!recalls_protocol("1.9.2.11"));
         assert!(recalls_protocol("9.2.11"));
+        assert!(!recalls_heartbeat("1.2840"));
+        assert!(!recalls_heartbeat("1.2840 ms"));
+        assert!(
+            !recalls_heartbeat("heartbeat is 1.2840"),
+            "1.2840 is not 2.84 seconds"
+        );
         assert!(!recalls_heartbeat("12840"));
         assert!(recalls_heartbeat("2840"));
         assert!(
@@ -802,6 +816,19 @@ mod tests {
         let got = probe_effective_context_tokens(&llm, false).await;
         assert!(matches!(got.error, Err(ProbeError::Transient(_))));
         assert_eq!(got.tokens, Some(4096));
+        assert_eq!(
+            got.recall_hits, 3,
+            "truncated 8k must not replace the 4k recall"
+        );
+        let faith = faithfulness_from_ladder(&got);
+        assert!(
+            (faith.score - 1.0).abs() < f32::EPSILON,
+            "passing rung recall must stay 3/3, got {faith:?}"
+        );
+        assert!(
+            faith.details.contains("3/3"),
+            "details must keep the passing recall: {faith:?}"
+        );
         let calls = llm.recorded();
         assert_eq!(calls.len(), 2);
         assert_is_4k(calls[0]);
