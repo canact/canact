@@ -230,7 +230,41 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+      # The rhysd/actionlint image copies koalaman/shellcheck-alpine:stable.
+      # A retag of that image fails every pull. Pin both release tarballs.
+      - name: Install ShellCheck
+        env:
+          SHELLCHECK_VERSION: "0.12.0"
+          SHELLCHECK_SHA: "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/shellcheck.tar.xz"
+          bindir="${RUNNER_TEMP}/shellcheck-bin"
+          mkdir -p "${bindir}"
+          curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL \
+            -o "${archive}" \
+            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          echo "${SHELLCHECK_SHA}  ${archive}" | sha256sum -c -
+          tar -xJf "${archive}" -C "${bindir}" --strip-components=1 \
+            "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          echo "SHELLCHECK_BIN=${bindir}/shellcheck" >> "${GITHUB_ENV}"
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/actionlint.tar.gz"
+          bindir="${RUNNER_TEMP}/actionlint-bin"
+          mkdir -p "${bindir}"
+          curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL \
+            -o "${archive}" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA}  ${archive}" | sha256sum -c -
+          tar -xzf "${archive}" -C "${bindir}" actionlint
+          echo "${bindir}" >> "${GITHUB_PATH}"
+      - name: actionlint
+        run: actionlint -shellcheck "${SHELLCHECK_BIN}"
       - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           inputs: .github/workflows
