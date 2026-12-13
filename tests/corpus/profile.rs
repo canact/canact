@@ -872,6 +872,28 @@ fn host_policy_envelope_omits_bline_best_edit_format() {
 }
 
 #[test]
+fn host_policy_envelope_omits_ladder_format_when_unmeasured() {
+    let mut profile = make_profile(
+        CapabilityLevel::Strong,
+        CapabilityLevel::Strong,
+        CapabilityLevel::Strong,
+    );
+    let blank = CapabilityProfile::unprobed("m", "p");
+    profile.search_replace = blank.search_replace.clone();
+    profile.unified_diff = blank.unified_diff.clone();
+    let value = profile.host_policy_envelope();
+    let object = value.as_object().expect("envelope object");
+    assert!(
+        object.contains_key("probeLadderEditFormat"),
+        "null is a value, not a missing key: {value}"
+    );
+    assert!(
+        value["probeLadderEditFormat"].is_null(),
+        "an unmeasured ladder must not report whole_file: {value}"
+    );
+}
+
+#[test]
 fn host_policy_envelope_includes_effective_context_tokens() {
     let mut profile = make_profile(
         CapabilityLevel::Strong,
