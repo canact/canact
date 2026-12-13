@@ -3,6 +3,19 @@
 release-please writes version headings from conventional commit
 titles on `main`. Do not keep an Unreleased section.
 
+## [0.12.13](https://github.com/canact/canact/compare/v0.12.12...v0.12.13) (2026-12-13)
+
+
+### Bug Fixes
+
+* consume wiremux 0.11.19 ([#465](https://github.com/canact/canact/issues/465)) ([e55ed0a](https://github.com/canact/canact/commit/e55ed0aaa2eaab531b031145d48f0e2ce8aa3474))
+* consume wiremux 0.11.20 ([#471](https://github.com/canact/canact/issues/471)) ([40e7ca4](https://github.com/canact/canact/commit/40e7ca4d75b3f35077a64ffa53c9dca7029be889))
+* consume wiremux 0.11.21 ([#476](https://github.com/canact/canact/issues/476)) ([a350702](https://github.com/canact/canact/commit/a3507026fcbf922c48ce74a29f922ebf840eb234))
+* keep a skipped probe and name an expired cache card ([#473](https://github.com/canact/canact/issues/473)) ([75c6ab3](https://github.com/canact/canact/commit/75c6ab3b8bbb4659dd9387feb92b53843a496ad3))
+* name an expired export and an unmeasured score ([#474](https://github.com/canact/canact/issues/474)) ([d166ef1](https://github.com/canact/canact/commit/d166ef1c36973ddda7d75d98d1f2e302278fa1a2))
+* omit a ladder format that was not measured ([#475](https://github.com/canact/canact/issues/475)) ([44dae97](https://github.com/canact/canact/commit/44dae97912f017f652a24ab84d1f8555961ae6c7))
+* reject a glued protocol fact and re-probe faithfulness ([#472](https://github.com/canact/canact/issues/472)) ([55fc49b](https://github.com/canact/canact/commit/55fc49b8f6ed3d51f789956b15a90504e1e27dba))
+
 ## [0.12.12](https://github.com/canact/canact/compare/v0.12.11...v0.12.12) (2026-12-12)
 
 
