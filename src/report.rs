@@ -57,11 +57,7 @@ impl CapabilityProfile {
         }
         let _ = writeln!(out);
         let _ = writeln!(out, "{:<28}{:?}", "Overall:", self.overall_level());
-        let _ = writeln!(
-            out,
-            "{:<28}Minimum of tool calling, JSON, and instruction following",
-            ""
-        );
+        let _ = writeln!(out, "{:<28}{}", "", overall_caption(self));
         // best_edit_format() is WholeFile when neither rung was measured.
         if self.search_replace.measured_level().is_none()
             && self.unified_diff.measured_level().is_none()
@@ -160,6 +156,65 @@ impl CapabilityProfile {
             }
             _ => None,
         }
+    }
+}
+
+fn overall_caption(profile: &CapabilityProfile) -> String {
+    let rows = [
+        ("tool calling", &profile.tool_calling),
+        ("JSON", &profile.json_output),
+        ("instruction following", &profile.instruction_following),
+    ];
+    let mut measured = Vec::new();
+    let mut not_probed = Vec::new();
+    let mut failed = Vec::new();
+    for (name, probe) in rows {
+        if probe.measured_level().is_some() {
+            measured.push(name);
+        } else if probe.is_synthesized_error() {
+            failed.push(name);
+        } else {
+            not_probed.push(name);
+        }
+    }
+    let mut sentences = Vec::new();
+    if !measured.is_empty() {
+        sentences.push(format!("Minimum of {}", join_english(&measured)));
+    }
+    if !not_probed.is_empty() {
+        let verb = if not_probed.len() == 1 { "was" } else { "were" };
+        sentences.push(format!(
+            "{} {verb} not probed",
+            sentence_case(&join_english(&not_probed))
+        ));
+    }
+    if !failed.is_empty() {
+        let noun = if failed.len() == 1 { "probe" } else { "probes" };
+        sentences.push(format!(
+            "{} {noun} failed",
+            sentence_case(&join_english(&failed))
+        ));
+    }
+    sentences.join(". ")
+}
+
+fn join_english(parts: &[&str]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [a, b] => format!("{a} and {b}"),
+        _ => {
+            let (last, head) = parts.split_last().expect("at least three names");
+            format!("{}, and {last}", head.join(", "))
+        }
+    }
+}
+
+fn sentence_case(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
     }
 }
 
