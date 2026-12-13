@@ -1784,6 +1784,38 @@ fn matrix_empty_object_cache_fails_closed() {
 }
 
 #[test]
+fn matrix_expired_card_names_the_age() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cache_path = dir.path().join("probes.json");
+    let mut cache = ProbeCache::default();
+    let mut profile = cached_profile(CapabilityLevel::Strong, CapabilityLevel::Medium);
+    profile.model_id = "llama3.2:3b".to_owned();
+    profile.provider = "ollama".to_owned();
+    cache.put(profile).expect("cache id");
+    for entry in cache.profiles.values_mut() {
+        entry.cached_at = 1;
+    }
+    cache.save(&cache_path).expect("save");
+    let out = canact()
+        .args([
+            "matrix",
+            "--provider",
+            "ollama",
+            "--cache",
+            cache_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("spawn matrix");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr={stderr}");
+    assert!(stderr.contains("older than 30 days"), "stderr={stderr}");
+    assert!(
+        !stderr.contains("no cached probes"),
+        "an expired card is not an empty cache: {stderr}"
+    );
+}
+
+#[test]
 fn matrix_prints_json_without_score() {
     let dir = tempfile::tempdir().expect("temp dir");
     let cache_path = dir.path().join("probes.json");

@@ -661,6 +661,14 @@ fn run_matrix(args: MatrixArgs) -> Result<(), u8> {
                     canact::PROBE_SUITE_VERSION
                 );
             }
+        } else if cache.has_expired_row(provider) {
+            if let Some(p) = provider {
+                eprintln!(
+                    "error: cached {p} probes are older than 30 days; run `canact probe` again"
+                );
+            } else {
+                eprintln!("error: cached probes are older than 30 days; run `canact probe` again");
+            }
         } else if let Some(p) = provider {
             eprintln!("error: no cached probes for {p} (run `canact probe` first)");
         } else {
