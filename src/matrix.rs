@@ -46,6 +46,9 @@ pub struct PlumbingRow {
     /// Both unmeasured is skipped.
     pub edit_format: PlumbingCell,
     /// A measured context floor exists.
+    ///
+    /// Skipped when faithfulness was not measured and both token fields
+    /// are empty. A completed probe with no floor is fail.
     pub measured_context_floor: PlumbingCell,
     /// A measured provider output cap exists.
     pub max_output_tokens: PlumbingCell,
@@ -89,13 +92,7 @@ impl PlumbingRow {
             parallel_floor: parallel_cell(profile),
             json_output: json_cell(profile),
             edit_format: edit_cell(profile),
-            measured_context_floor: if profile.effective_context_tokens.is_some()
-                || profile.probed_context_floor.is_some()
-            {
-                PlumbingCell::Pass
-            } else {
-                PlumbingCell::Fail
-            },
+            measured_context_floor: context_floor_cell(profile),
             max_output_tokens: output_cap_cell(profile, suite),
             constraint_placement: constraint_cell(profile),
         }
@@ -127,6 +124,18 @@ impl PlumbingMatrix {
             provider: filter.unwrap_or("").to_owned(),
             rows,
         }
+    }
+}
+
+fn context_floor_cell(profile: &CapabilityProfile) -> PlumbingCell {
+    if profile.effective_context_tokens.is_some() || profile.probed_context_floor.is_some() {
+        return PlumbingCell::Pass;
+    }
+    let faith = &profile.context_faithfulness;
+    if faith.is_skipped() || faith.is_unprobed_default() || faith.is_synthesized_error() {
+        PlumbingCell::Skipped
+    } else {
+        PlumbingCell::Fail
     }
 }
 
@@ -283,6 +292,36 @@ mod tests {
         assert!(p.max_output_tokens.is_none());
         let row = PlumbingRow::from_profile(&p);
         assert_eq!(row.max_output_tokens, PlumbingCell::Fail);
+    }
+
+    #[test]
+    fn unmeasured_context_floor_is_skipped() {
+        for details in [
+            "Not probed (cached before this probe existed)",
+            "Skipped: free-tier model, conserving API budget",
+            "Probe failed: timeout",
+        ] {
+            let mut p = profile();
+            p.context_faithfulness.details = details.to_owned();
+            p.effective_context_tokens = None;
+            p.probed_context_floor = None;
+            let row = PlumbingRow::from_profile(&p);
+            assert_eq!(
+                row.measured_context_floor,
+                PlumbingCell::Skipped,
+                "{details}"
+            );
+        }
+    }
+
+    #[test]
+    fn completed_context_probe_without_floor_is_fail() {
+        let mut p = profile();
+        p.context_faithfulness.details = "no rung passed".to_owned();
+        p.effective_context_tokens = None;
+        p.probed_context_floor = None;
+        let row = PlumbingRow::from_profile(&p);
+        assert_eq!(row.measured_context_floor, PlumbingCell::Fail);
     }
 
     #[test]
