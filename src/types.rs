@@ -611,6 +611,20 @@ impl CapabilityProfile {
         }
     }
 
+    /// Ladder format only after a rung finished.
+    ///
+    /// [`Self::best_edit_format`] is `WholeFile` when neither rung was
+    /// measured. The envelope must not publish that fallback as a result.
+    pub fn measured_probe_ladder_edit_format(&self) -> Option<EditFormatRecommendation> {
+        if self.search_replace.measured_level().is_none()
+            && self.unified_diff.measured_level().is_none()
+        {
+            None
+        } else {
+            Some(self.best_edit_format())
+        }
+    }
+
     /// Use streaming for native tool calls (completed Medium or stronger).
     pub fn use_streaming_for_tool_calls(&self) -> bool {
         completed_level(&self.streaming_tool_calls) >= CapabilityLevel::Medium
@@ -740,7 +754,7 @@ impl CapabilityProfile {
             "model": self.model_id,
             "provider": self.provider,
             "overall": self.overall_level(),
-            "probeLadderEditFormat": self.best_edit_format(),
+            "probeLadderEditFormat": self.measured_probe_ladder_edit_format(),
             "canUseTools": self.can_use_tools(),
             "supportsVision": self.supports_vision(),
             "maxTools": self.max_tools(),
