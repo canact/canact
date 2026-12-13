@@ -243,6 +243,9 @@ fn recalls_warehouse(text: &str) -> bool {
     )
 }
 
+/// Protocol `proto-9.2.11`, the spaced form, or bare `9.2.11`.
+/// A dot glued to the whole token (`done.proto-9.2.11`) is not the
+/// version needle. `Done. proto-9.2.11` still counts.
 fn recalls_protocol(text: &str) -> bool {
     let lower = text.to_lowercase();
     let proto = FACT_PROTOCOL.to_lowercase();
@@ -250,7 +253,21 @@ fn recalls_protocol(text: &str) -> bool {
     let spaced = proto.replace('-', " ");
     contains_bounded(&lower, &proto)
         || contains_bounded(&lower, &spaced)
-        || contains_bounded(&lower, version)
+        || super::fact_number::contains_alnum_bounded_unless(&lower, version, |at| {
+            proto_token_glued_by_dot(&lower, at)
+        })
+}
+
+fn proto_token_glued_by_dot(hay: &str, version_at: usize) -> bool {
+    let head = &hay[..version_at];
+    let prefix_len = if head.ends_with("proto-") {
+        "proto-".len()
+    } else if head.ends_with("proto ") {
+        "proto ".len()
+    } else {
+        return false;
+    };
+    super::fact_number::preceded_by_dot(hay, version_at - prefix_len)
 }
 
 fn recalls_heartbeat(text: &str) -> bool {
@@ -686,6 +703,35 @@ mod tests {
         assert_eq!(
             count_recalled_facts("Done. WH-4481\nProtocol proto-9.2.11.\n2840 ms."),
             3
+        );
+    }
+
+    #[test]
+    fn glued_protocol_prefix_does_not_count() {
+        assert!(
+            !recalls_protocol("done.proto-9.2.11"),
+            "a dot glued to proto-9.2.11 is not the version needle"
+        );
+        assert!(
+            !recalls_protocol("done.proto 9.2.11"),
+            "a dot glued to the spaced protocol token is the same miss"
+        );
+        assert!(recalls_protocol("Done. proto-9.2.11"));
+        assert!(recalls_protocol("e.g. proto-9.2.11"));
+        assert!(recalls_protocol("proto-9.2.11"));
+        assert!(recalls_protocol("proto 9.2.11"));
+        assert!(recalls_protocol("9.2.11"));
+        assert!(!recalls_protocol("proto-1.9.2.11"));
+        assert!(!recalls_protocol("1.9.2.11"));
+        assert!(!recalls_protocol("19.2.11"));
+        assert_eq!(
+            count_recalled_facts("WH-4481\ndone.proto-9.2.11\n2840 ms"),
+            2,
+            "warehouse and heartbeat still count; the glued protocol line does not"
+        );
+        assert!(
+            recalls_protocol("done.proto-9.2.11\n9.2.11"),
+            "a later bare version still counts"
         );
     }
 
