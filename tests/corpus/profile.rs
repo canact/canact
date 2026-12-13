@@ -166,6 +166,64 @@ fn overall_level_all_strong() {
 }
 
 #[test]
+fn human_table_overall_omits_an_unprobed_instruction_row() {
+    let mut profile = make_profile(
+        CapabilityLevel::Strong,
+        CapabilityLevel::Strong,
+        CapabilityLevel::Strong,
+    );
+    profile.instruction_following = ProbeResult {
+        name: "instruction_following".to_string(),
+        score: 0.5,
+        max_score: 1.0,
+        level: CapabilityLevel::Medium,
+        details: "Not probed (cached before this probe existed)".to_string(),
+    };
+    assert_eq!(profile.overall_level(), CapabilityLevel::Strong);
+    let table = profile.format_human_table(false);
+    assert!(
+        table.contains("Minimum of tool calling and JSON"),
+        "{table}"
+    );
+    assert!(
+        table.contains("Instruction following was not probed"),
+        "{table}"
+    );
+    assert!(
+        !table.contains("Minimum of tool calling, JSON, and instruction following"),
+        "{table}"
+    );
+}
+
+#[test]
+fn human_table_overall_names_a_failed_json_probe() {
+    let mut profile = make_profile(
+        CapabilityLevel::Strong,
+        CapabilityLevel::Strong,
+        CapabilityLevel::Strong,
+    );
+    profile.json_output = ProbeResult {
+        name: "json_output".to_string(),
+        score: 0.5,
+        max_score: 1.0,
+        level: CapabilityLevel::Medium,
+        details: "Probe failed: timeout".to_string(),
+    };
+    assert_eq!(profile.overall_level(), CapabilityLevel::Strong);
+    let table = profile.format_human_table(false);
+    assert!(
+        table.contains("Minimum of tool calling and instruction following"),
+        "{table}"
+    );
+    assert!(table.contains("JSON probe failed"), "{table}");
+    assert!(!table.contains("JSON was not probed"), "{table}");
+    assert!(
+        !table.contains("Minimum of tool calling, JSON, and instruction following"),
+        "{table}"
+    );
+}
+
+#[test]
 fn overall_stays_strong_when_nested_arguments_are_weak() {
     let mut profile = make_profile(
         CapabilityLevel::Strong,

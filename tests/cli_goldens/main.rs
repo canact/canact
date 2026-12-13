@@ -1816,6 +1816,90 @@ fn matrix_expired_card_names_the_age() {
 }
 
 #[test]
+fn export_expired_card_names_the_age() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cache_path = dir.path().join("probes.json");
+    let mut cache = ProbeCache::default();
+    let mut profile = cached_profile(CapabilityLevel::Strong, CapabilityLevel::Medium);
+    profile.model_id = "llama3.2:3b".to_owned();
+    profile.provider = "ollama".to_owned();
+    cache.put(profile).expect("cache id");
+    for entry in cache.profiles.values_mut() {
+        entry.cached_at = 1;
+    }
+    cache.save(&cache_path).expect("save");
+    let out = canact()
+        .args([
+            "export",
+            "--all",
+            "--model",
+            "llama3.2:3b",
+            "--provider",
+            "ollama",
+            "--cache",
+            cache_path.to_str().expect("utf8"),
+            "--dir",
+            dir.path().to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("spawn export");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr={stderr}");
+    assert!(
+        stderr.contains("llama3.2:3b / ollama is older than 30 days"),
+        "stderr={stderr}"
+    );
+    assert!(
+        !stderr.contains("no cached probe"),
+        "an expired card is not a missing card: {stderr}"
+    );
+    assert!(
+        !dir.path().join(".aider.model.settings.yml").exists(),
+        "export must not write overlays for an expired card"
+    );
+}
+
+#[test]
+fn export_expired_neighbor_model_is_absent() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cache_path = dir.path().join("probes.json");
+    let mut cache = ProbeCache::default();
+    let mut profile = cached_profile(CapabilityLevel::Strong, CapabilityLevel::Medium);
+    profile.model_id = "llama3.2:3b".to_owned();
+    profile.provider = "ollama".to_owned();
+    cache.put(profile).expect("cache id");
+    for entry in cache.profiles.values_mut() {
+        entry.cached_at = 1;
+    }
+    cache.save(&cache_path).expect("save");
+    let out = canact()
+        .args([
+            "export",
+            "--aider",
+            "--model",
+            "other-model",
+            "--provider",
+            "ollama",
+            "--cache",
+            cache_path.to_str().expect("utf8"),
+            "--dir",
+            dir.path().to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("spawn export");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr={stderr}");
+    assert!(
+        stderr.contains("no cached probe for other-model / ollama"),
+        "stderr={stderr}"
+    );
+    assert!(
+        !stderr.contains("older than 30 days"),
+        "a different model must not inherit the expired card: {stderr}"
+    );
+}
+
+#[test]
 fn matrix_prints_json_without_score() {
     let dir = tempfile::tempdir().expect("temp dir");
     let cache_path = dir.path().join("probes.json");

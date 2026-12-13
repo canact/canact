@@ -505,6 +505,10 @@ fn run_export(args: ExportArgs) -> Result<(), u8> {
                 "error: cached probe for {model} / {provider} is suite {stale} (need {}); run `canact probe` again",
                 canact::PROBE_SUITE_VERSION
             );
+        } else if cache.has_expired_model(model, provider) {
+            eprintln!(
+                "error: cached probe for {model} / {provider} is older than 30 days; run `canact probe` again"
+            );
         } else {
             eprintln!(
                 "error: no cached probe for {model} / {provider} (run `canact probe` first)",

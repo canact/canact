@@ -1074,6 +1074,29 @@ impl ProbeCache {
         })
     }
 
+    /// True when this model has a non-tool row past [`CACHE_TTL_SECS`].
+    ///
+    /// Export uses this so an old card is not described as missing.
+    /// A different model on the same provider stays missing.
+    pub fn has_expired_model(&self, model_id: &str, provider: &str) -> bool {
+        let model_id = model_id.trim();
+        let provider = provider.trim();
+        if model_id.is_empty() || provider.is_empty() {
+            return false;
+        }
+        self.profiles.iter().any(|(key, entry)| {
+            !has_tools_suffix(key)
+                && !Self::is_valid(entry)
+                && models_equivalent(
+                    &entry.profile.model_id,
+                    model_id,
+                    provider,
+                    &entry.profile.provider,
+                )
+                && providers_equivalent(&entry.profile.provider, provider)
+        })
+    }
+
     /// Store a profile under an explicit suite tier.
     ///
     /// Same control-character refusal as [`Self::put`].
