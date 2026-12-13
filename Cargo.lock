@@ -2652,9 +2652,9 @@ dependencies = [
 
 [[package]]
 name = "wiremux"
-version = "0.11.19"
+version = "0.11.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0626ab2dc2f0f76072d143b46c2797bcfa4561be73b1df990bc007c7cd251d9b"
+checksum = "accfb009e50812ede2e603a876be308053ae7049038b9ea8f965ead0f368ee0d"
 dependencies = [
  "bytes",
  "futures-util",
@@ -2667,9 +2667,9 @@ dependencies = [
 
 [[package]]
 name = "wiremux-auth"
-version = "0.11.19"
+version = "0.11.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "257a50dcdd7806ba5a4d0e7a8accfe44139de4f637abdf839e3f3a45df9576ef"
+checksum = "4ce2398cc8033d3aa26109a73b9fdac83894652b0221e0431cd35fd2f8d0881a"
 dependencies = [
  "fs4",
  "getrandom 0.4.3",
