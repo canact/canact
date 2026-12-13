@@ -31,11 +31,28 @@ pub(crate) fn recalls_planted_ms(lower: &str, digits: &str, decimal: &str, conte
 /// `.<digits>` continues the token, so `WH-4481.0` is not `WH-4481`.
 /// A sentence dot does not.
 pub(crate) fn contains_alnum_bounded(hay: &str, needle: &str) -> bool {
-    contains_bounded_if(hay, needle, |c| c.is_ascii_alphanumeric(), true)
+    contains_alnum_bounded_unless(hay, needle, |_| false)
+}
+
+/// Same bound as [`contains_alnum_bounded`], plus `extra_reject` at the
+/// match start. The protocol short needle uses that for a dot glued to
+/// `proto` when the match itself starts after `-`.
+pub(crate) fn contains_alnum_bounded_unless(
+    hay: &str,
+    needle: &str,
+    extra_reject: impl Fn(usize) -> bool,
+) -> bool {
+    contains_bounded_if(
+        hay,
+        needle,
+        |c| c.is_ascii_alphanumeric(),
+        true,
+        extra_reject,
+    )
 }
 
 fn contains_digit_bounded(hay: &str, needle: &str) -> bool {
-    contains_bounded_if(hay, needle, |c| c.is_ascii_digit(), false)
+    contains_bounded_if(hay, needle, |c| c.is_ascii_digit(), false, |_| false)
 }
 
 fn contains_bounded_if(
@@ -43,6 +60,7 @@ fn contains_bounded_if(
     needle: &str,
     continues: impl Fn(char) -> bool,
     reject_dot_digits: bool,
+    extra_reject: impl Fn(usize) -> bool,
 ) -> bool {
     if needle.is_empty() {
         return false;
@@ -56,7 +74,7 @@ fn contains_bounded_if(
         let after_ok = hay[after..].chars().next().is_none_or(|c| !continues(c));
         let dot_prefix = reject_dot_digits && preceded_by_dot(hay, abs);
         let dot_digits = reject_dot_digits && followed_by_dot_digits(hay, after);
-        if before_ok && after_ok && !dot_prefix && !dot_digits {
+        if before_ok && after_ok && !dot_prefix && !dot_digits && !extra_reject(abs) {
             return true;
         }
         let next = rel + needle.len();
@@ -68,6 +86,8 @@ fn contains_bounded_if(
 
 /// `.` immediately before `at` continues a longer dotted token.
 /// `proto-1.9.2.11` is not protocol `9.2.11`. A sentence space is not.
+/// `done.proto-9.2.11` is not that version either. The dot is glued to
+/// `proto`, and the short needle starts after `-`.
 pub(crate) fn preceded_by_dot(hay: &str, at: usize) -> bool {
     at > 0 && hay.as_bytes()[at - 1] == b'.'
 }
