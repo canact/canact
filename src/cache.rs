@@ -1616,7 +1616,13 @@ pub fn current_grader_version(name: &str) -> u32 {
         // become seconds because the reply says "second" somewhere else.
         // `millisec` / `millisecs` are milliseconds. Resetting this
         // score also clears the ladder window it derived.
-        "context_faithfulness" => 9,
+        // 10: `done.proto-9.2.11` is not protocol `9.2.11`. The short
+        // needle starts after `-`, so a dot check on that byte misses
+        // the glue. `Done. proto-9.2.11` and `e.g. proto-9.2.11` stay.
+        // A truncated later rung keeps the earlier passing recall.
+        // `proto-1.9.2.11` and `1.2840 ms` stay rejected. Suite version
+        // stays 97.
+        "context_faithfulness" => 10,
         // 2: ZEPHYR-48290 is not the code ZEPHYR-4829, and 48290 is not
         // a partial 4829. A spaced or dashed ZEPHYR-4829 stays Strong.
         // 3: a separate number after the code stays Strong. Stripping
@@ -1925,7 +1931,7 @@ mod tests {
     }
 
     #[test]
-    fn context_faithfulness_grader_epoch_9_resets_an_epoch_7_row() {
+    fn context_faithfulness_current_epoch_resets_an_epoch_7_row() {
         let mut cache = ProbeCache::default();
         let mut profile = CapabilityProfile::unprobed("m", "local");
         profile.context_faithfulness.details = "2840m counted as milliseconds".to_owned();
@@ -1948,7 +1954,7 @@ mod tests {
         let entry = cache.profiles.values().next().expect("row");
         assert_eq!(
             entry.grader_versions.get("context_faithfulness").copied(),
-            Some(9)
+            Some(10)
         );
         assert_eq!(entry.grader_versions.get("code_syntax").copied(), Some(12));
         assert!(
@@ -1966,7 +1972,7 @@ mod tests {
     }
 
     #[test]
-    fn context_faithfulness_epoch_9_clears_a_stale_ladder_window() {
+    fn context_faithfulness_current_epoch_clears_an_epoch_8_window() {
         let mut cache = ProbeCache::default();
         let mut profile = CapabilityProfile::unprobed("m", "local");
         profile.context_faithfulness.details = "3/3 ladder facts recalled".to_owned();
@@ -1991,7 +1997,7 @@ mod tests {
         let entry = cache.profiles.values().next().expect("row");
         assert_eq!(
             entry.grader_versions.get("context_faithfulness").copied(),
-            Some(9)
+            Some(10)
         );
         assert!(
             entry
@@ -2005,6 +2011,76 @@ mod tests {
         assert_eq!(entry.profile.effective_context_tokens, None);
         assert_eq!(entry.profile.probed_context_floor, None);
         assert_eq!(entry.profile.code_syntax.details, "kept");
+    }
+
+    #[test]
+    fn context_faithfulness_epoch_10_clears_a_stale_ladder_window() {
+        let mut cache = ProbeCache::default();
+        let mut profile = CapabilityProfile::unprobed("m", "local");
+        profile.context_faithfulness.details = "3/3 ladder facts recalled".to_owned();
+        profile.context_faithfulness.level = CapabilityLevel::Strong;
+        profile.context_faithfulness.score = 1.0;
+        profile.effective_context_tokens = Some(8192);
+        profile.probed_context_floor = Some(4096);
+        profile.code_syntax.details = "kept".to_owned();
+        cache.put(profile).expect("put");
+        let entry = cache.profiles.values_mut().next().expect("row");
+        entry
+            .grader_versions
+            .insert("context_faithfulness".to_owned(), 9);
+        entry.grader_versions.insert("code_syntax".to_owned(), 12);
+        entry.profile.context_faithfulness.details = "3/3 ladder facts recalled".to_owned();
+        entry.profile.context_faithfulness.level = CapabilityLevel::Strong;
+        entry.profile.context_faithfulness.score = 1.0;
+        entry.profile.effective_context_tokens = Some(8192);
+        entry.profile.probed_context_floor = Some(4096);
+        entry.profile.code_syntax.details = "kept".to_owned();
+        assert!(cache.migrate_stale_grader_versions());
+        let entry = cache.profiles.values().next().expect("row");
+        assert_eq!(
+            entry.grader_versions.get("context_faithfulness").copied(),
+            Some(10)
+        );
+        assert!(
+            entry
+                .profile
+                .context_faithfulness
+                .details
+                .starts_with("Not probed"),
+            "{}",
+            entry.profile.context_faithfulness.details
+        );
+        assert_eq!(entry.profile.effective_context_tokens, None);
+        assert_eq!(entry.profile.probed_context_floor, None);
+        assert_eq!(entry.profile.code_syntax.details, "kept");
+
+        let mut kept = ProbeCache::default();
+        let mut profile = CapabilityProfile::unprobed("m2", "local");
+        profile.context_faithfulness.details = "3/3 ladder facts recalled".to_owned();
+        profile.context_faithfulness.level = CapabilityLevel::Strong;
+        profile.context_faithfulness.score = 1.0;
+        profile.effective_context_tokens = Some(8192);
+        profile.probed_context_floor = Some(4096);
+        kept.put(profile).expect("put");
+        let entry = kept.profiles.values_mut().next().expect("row");
+        entry
+            .grader_versions
+            .insert("context_faithfulness".to_owned(), 10);
+        entry.profile.context_faithfulness.details = "3/3 ladder facts recalled".to_owned();
+        entry.profile.effective_context_tokens = Some(8192);
+        entry.profile.probed_context_floor = Some(4096);
+        assert!(!kept.migrate_stale_grader_versions());
+        let entry = kept.profiles.values().next().expect("row");
+        assert_eq!(
+            entry.grader_versions.get("context_faithfulness").copied(),
+            Some(10)
+        );
+        assert_eq!(
+            entry.profile.context_faithfulness.details,
+            "3/3 ladder facts recalled"
+        );
+        assert_eq!(entry.profile.effective_context_tokens, Some(8192));
+        assert_eq!(entry.profile.probed_context_floor, Some(4096));
     }
 
     #[test]
