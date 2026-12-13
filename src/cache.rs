@@ -1060,6 +1060,20 @@ impl ProbeCache {
         rows
     }
 
+    /// True when a row matches `provider` and is past [`CACHE_TTL_SECS`].
+    ///
+    /// `None` matches every row. An empty cache is false.
+    pub fn has_expired_row(&self, provider: Option<&str>) -> bool {
+        let filter = provider.map(str::trim).filter(|s| !s.is_empty());
+        self.profiles.values().any(|entry| {
+            let provider_ok = match filter {
+                Some(want) => providers_equivalent(&entry.profile.provider, want),
+                None => true,
+            };
+            provider_ok && !Self::is_valid(entry)
+        })
+    }
+
     /// Store a profile under an explicit suite tier.
     ///
     /// Same control-character refusal as [`Self::put`].
@@ -1719,7 +1733,14 @@ fn apply_grader_freshness(entry: &mut CacheEntry) -> bool {
         if stored == current {
             continue;
         }
-        if let Some(pr) = entry.profile.dimension_result_mut(name) {
+        // A skip was not scored by the old grader. Replacing it with
+        // "Not probed" drops the reason (`vision not requested`,
+        // diagnostic suite). A completed score is probed again.
+        let skipped = entry
+            .profile
+            .dimension_result(name)
+            .is_some_and(|pr| pr.is_skipped());
+        if !skipped && let Some(pr) = entry.profile.dimension_result_mut(name) {
             *pr = default_probe_named(name);
         }
         // The ladder window is the same recall as this score. Leaving
@@ -2081,6 +2102,68 @@ mod tests {
         );
         assert_eq!(entry.profile.effective_context_tokens, Some(8192));
         assert_eq!(entry.profile.probed_context_floor, Some(4096));
+    }
+
+    #[test]
+    fn grader_freshness_keeps_a_skip_when_the_epoch_moves() {
+        let mut cache = ProbeCache::default();
+        let mut profile = CapabilityProfile::unprobed("m", "local");
+        profile.vision.details = "Skipped: vision not requested".to_owned();
+        profile.vision.level = CapabilityLevel::Weak;
+        profile.search_replace.details = "Valid SEARCH/REPLACE block".to_owned();
+        profile.search_replace.level = CapabilityLevel::Strong;
+        profile.search_replace.score = 1.0;
+        profile.context_faithfulness.details =
+            "Skipped: free-tier model, conserving API budget".to_owned();
+        profile.effective_context_tokens = Some(8192);
+        profile.probed_context_floor = Some(4096);
+        profile.code_syntax.details = "kept".to_owned();
+        cache.put(profile).expect("put");
+        let entry = cache.profiles.values_mut().next().expect("row");
+        entry.grader_versions.insert("vision".to_owned(), 2);
+        entry.grader_versions.insert("search_replace".to_owned(), 1);
+        entry
+            .grader_versions
+            .insert("context_faithfulness".to_owned(), 9);
+        entry.profile.vision.details = "Skipped: vision not requested".to_owned();
+        entry.profile.search_replace.details = "Valid SEARCH/REPLACE block".to_owned();
+        entry.profile.search_replace.level = CapabilityLevel::Strong;
+        entry.profile.search_replace.score = 1.0;
+        entry.profile.context_faithfulness.details =
+            "Skipped: free-tier model, conserving API budget".to_owned();
+        entry.profile.effective_context_tokens = Some(8192);
+        entry.profile.probed_context_floor = Some(4096);
+        entry.profile.code_syntax.details = "kept".to_owned();
+        assert!(cache.migrate_stale_grader_versions());
+        let entry = cache.profiles.values().next().expect("row");
+        assert_eq!(
+            entry.profile.vision.details,
+            "Skipped: vision not requested"
+        );
+        assert_eq!(
+            entry.grader_versions.get("vision").copied(),
+            Some(current_grader_version("vision"))
+        );
+        assert!(
+            entry
+                .profile
+                .search_replace
+                .details
+                .starts_with("Not probed"),
+            "{}",
+            entry.profile.search_replace.details
+        );
+        assert_eq!(
+            entry.profile.context_faithfulness.details,
+            "Skipped: free-tier model, conserving API budget"
+        );
+        assert_eq!(entry.profile.effective_context_tokens, None);
+        assert_eq!(entry.profile.probed_context_floor, None);
+        assert_eq!(
+            entry.grader_versions.get("context_faithfulness").copied(),
+            Some(current_grader_version("context_faithfulness"))
+        );
+        assert_eq!(entry.profile.code_syntax.details, "kept");
     }
 
     #[test]
