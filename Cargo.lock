@@ -332,7 +332,7 @@ dependencies = [
  "tracing",
  "url",
  "wiremux",
- "wiremux-auth",
+ "wiremux-auth 0.12.0",
 ]
 
 [[package]]
@@ -2662,14 +2662,35 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
- "wiremux-auth",
+ "wiremux-auth 0.11.23",
 ]
 
 [[package]]
 name = "wiremux-auth"
-version = "0.11.21"
+version = "0.11.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e7d75264abdd9762683819526580d6e0b251fd4c26eea9e81099c815d98c9ee"
+checksum = "639b15a740f9706e1c48875dd6a5d80cf50261572ca2516e1cb8c98c07b7617e"
+dependencies = [
+ "fs4",
+ "hmac",
+ "jsonwebtoken",
+ "keyring",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "wiremux-auth"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c8cd0c468c2e818bf9464d28cee584737679686f4091c1a0c8d48fdabcf20582"
 dependencies = [
  "fs4",
  "getrandom 0.4.3",
