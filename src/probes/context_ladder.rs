@@ -245,7 +245,8 @@ fn recalls_warehouse(text: &str) -> bool {
 
 /// Protocol `proto-9.2.11`, the spaced form, or bare `9.2.11`.
 /// A dot glued to the whole token (`done.proto-9.2.11`) is not the
-/// version needle. `Done. proto-9.2.11` still counts.
+/// version needle. A letter or digit glued on (`doneproto-9.2.11`)
+/// is the same miss. `Done. proto-9.2.11` still counts.
 fn recalls_protocol(text: &str) -> bool {
     let lower = text.to_lowercase();
     let proto = FACT_PROTOCOL.to_lowercase();
@@ -267,7 +268,9 @@ fn proto_token_glued_by_dot(hay: &str, version_at: usize) -> bool {
     } else {
         return false;
     };
-    super::fact_number::preceded_by_dot(hay, version_at - prefix_len)
+    let prefix_at = version_at - prefix_len;
+    super::fact_number::preceded_by_dot(hay, prefix_at)
+        || (prefix_at > 0 && hay.as_bytes()[prefix_at - 1].is_ascii_alphanumeric())
 }
 
 fn recalls_heartbeat(text: &str) -> bool {
@@ -715,6 +718,18 @@ mod tests {
         assert!(
             !recalls_protocol("done.proto 9.2.11"),
             "a dot glued to the spaced protocol token is the same miss"
+        );
+        assert!(
+            !recalls_protocol("doneproto-9.2.11"),
+            "a letter glued to proto-9.2.11 is not the version needle"
+        );
+        assert!(
+            !recalls_protocol("xproto-9.2.11"),
+            "a letter glued to proto-9.2.11 is not the version needle"
+        );
+        assert!(
+            !recalls_protocol("1proto-9.2.11"),
+            "a digit glued to proto-9.2.11 is not the version needle"
         );
         assert!(recalls_protocol("Done. proto-9.2.11"));
         assert!(recalls_protocol("e.g. proto-9.2.11"));

@@ -1659,7 +1659,8 @@ pub fn current_grader_version(name: &str) -> u32 {
         // A truncated later rung keeps the earlier passing recall.
         // `proto-1.9.2.11` and `1.2840 ms` stay rejected. Suite version
         // stays 97.
-        "context_faithfulness" => 10,
+        // 11: a letter or digit glued onto `proto` (`doneproto-9.2.11`).
+        "context_faithfulness" => 11,
         // 2: ZEPHYR-48290 is not the code ZEPHYR-4829, and 48290 is not
         // a partial 4829. A spaced or dashed ZEPHYR-4829 stays Strong.
         // 3: a separate number after the code stays Strong. Stripping
@@ -1998,7 +1999,7 @@ mod tests {
         let entry = cache.profiles.values().next().expect("row");
         assert_eq!(
             entry.grader_versions.get("context_faithfulness").copied(),
-            Some(10)
+            Some(11)
         );
         assert_eq!(entry.grader_versions.get("code_syntax").copied(), Some(12));
         assert!(
@@ -2041,7 +2042,7 @@ mod tests {
         let entry = cache.profiles.values().next().expect("row");
         assert_eq!(
             entry.grader_versions.get("context_faithfulness").copied(),
-            Some(10)
+            Some(11)
         );
         assert!(
             entry
@@ -2083,7 +2084,7 @@ mod tests {
         let entry = cache.profiles.values().next().expect("row");
         assert_eq!(
             entry.grader_versions.get("context_faithfulness").copied(),
-            Some(10)
+            Some(11)
         );
         assert!(
             entry
@@ -2098,8 +2099,41 @@ mod tests {
         assert_eq!(entry.profile.probed_context_floor, None);
         assert_eq!(entry.profile.code_syntax.details, "kept");
 
-        let mut kept = ProbeCache::default();
+        let mut stale = ProbeCache::default();
         let mut profile = CapabilityProfile::unprobed("m2", "local");
+        profile.context_faithfulness.details = "3/3 ladder facts recalled".to_owned();
+        profile.context_faithfulness.level = CapabilityLevel::Strong;
+        profile.context_faithfulness.score = 1.0;
+        profile.effective_context_tokens = Some(8192);
+        profile.probed_context_floor = Some(4096);
+        stale.put(profile).expect("put");
+        let entry = stale.profiles.values_mut().next().expect("row");
+        entry
+            .grader_versions
+            .insert("context_faithfulness".to_owned(), 10);
+        entry.profile.context_faithfulness.details = "3/3 ladder facts recalled".to_owned();
+        entry.profile.effective_context_tokens = Some(8192);
+        entry.profile.probed_context_floor = Some(4096);
+        assert!(stale.migrate_stale_grader_versions());
+        let entry = stale.profiles.values().next().expect("row");
+        assert_eq!(
+            entry.grader_versions.get("context_faithfulness").copied(),
+            Some(11)
+        );
+        assert!(
+            entry
+                .profile
+                .context_faithfulness
+                .details
+                .starts_with("Not probed"),
+            "{}",
+            entry.profile.context_faithfulness.details
+        );
+        assert_eq!(entry.profile.effective_context_tokens, None);
+        assert_eq!(entry.profile.probed_context_floor, None);
+
+        let mut kept = ProbeCache::default();
+        let mut profile = CapabilityProfile::unprobed("m3", "local");
         profile.context_faithfulness.details = "3/3 ladder facts recalled".to_owned();
         profile.context_faithfulness.level = CapabilityLevel::Strong;
         profile.context_faithfulness.score = 1.0;
@@ -2109,7 +2143,7 @@ mod tests {
         let entry = kept.profiles.values_mut().next().expect("row");
         entry
             .grader_versions
-            .insert("context_faithfulness".to_owned(), 10);
+            .insert("context_faithfulness".to_owned(), 11);
         entry.profile.context_faithfulness.details = "3/3 ladder facts recalled".to_owned();
         entry.profile.effective_context_tokens = Some(8192);
         entry.profile.probed_context_floor = Some(4096);
@@ -2117,7 +2151,7 @@ mod tests {
         let entry = kept.profiles.values().next().expect("row");
         assert_eq!(
             entry.grader_versions.get("context_faithfulness").copied(),
-            Some(10)
+            Some(11)
         );
         assert_eq!(
             entry.profile.context_faithfulness.details,
