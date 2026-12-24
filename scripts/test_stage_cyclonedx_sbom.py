@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bash_argv import bash_argv, bash_path
+
 SCRIPT = Path(__file__).resolve().parent / "stage-cyclonedx-sbom.sh"
 
 
@@ -18,7 +20,7 @@ def run_script(
     merged = {"PATH": os.environ.get("PATH", "")}
     merged.update(env)
     return subprocess.run(
-        ["bash", str(SCRIPT)],
+        bash_argv(SCRIPT),
         capture_output=True,
         text=True,
         cwd=cwd,
@@ -52,8 +54,8 @@ class StageCyclonedxSbomTests(unittest.TestCase):
                 {
                     "COLLECT_ONLY": "1",
                     "SKIP_UPLOAD": "1",
-                    "SEARCH_DIR": str(search),
-                    "OUT": str(out),
+                    "SEARCH_DIR": bash_path(search),
+                    "OUT": bash_path(out),
                 }
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -69,8 +71,8 @@ class StageCyclonedxSbomTests(unittest.TestCase):
                 {
                     "COLLECT_ONLY": "1",
                     "SKIP_UPLOAD": "1",
-                    "SEARCH_DIR": td,
-                    "OUT": str(planted),
+                    "SEARCH_DIR": bash_path(Path(td)),
+                    "OUT": bash_path(planted),
                 }
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -82,8 +84,8 @@ class StageCyclonedxSbomTests(unittest.TestCase):
                 {
                     "COLLECT_ONLY": "1",
                     "SKIP_UPLOAD": "1",
-                    "SEARCH_DIR": td,
-                    "OUT": str(Path(td) / "canact-sbom.cdx.json"),
+                    "SEARCH_DIR": bash_path(Path(td)),
+                    "OUT": bash_path(Path(td) / "canact-sbom.cdx.json"),
                 }
             )
             self.assertEqual(result.returncode, 1)
@@ -98,8 +100,8 @@ class StageCyclonedxSbomTests(unittest.TestCase):
                 {
                     "COLLECT_ONLY": "1",
                     "SKIP_UPLOAD": "1",
-                    "SEARCH_DIR": td,
-                    "OUT": str(root / "out.json"),
+                    "SEARCH_DIR": bash_path(Path(td)),
+                    "OUT": bash_path(root / "out.json"),
                 }
             )
             self.assertEqual(result.returncode, 1)
@@ -113,9 +115,9 @@ class StageCyclonedxSbomTests(unittest.TestCase):
             out = Path(td) / "canact-sbom.cdx.json"
             result = run_script(
                 {
-                    "FIXTURE": str(fixture),
+                    "FIXTURE": bash_path(fixture),
                     "SKIP_UPLOAD": "1",
-                    "OUT": str(out),
+                    "OUT": bash_path(out),
                 }
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -133,8 +135,8 @@ class StageCyclonedxSbomTests(unittest.TestCase):
             fixture.write_bytes(payload)
             result = run_script(
                 {
-                    "FIXTURE": str(fixture),
-                    "OUT": str(Path(td) / "canact-sbom.cdx.json"),
+                    "FIXTURE": bash_path(fixture),
+                    "OUT": bash_path(Path(td) / "canact-sbom.cdx.json"),
                 }
             )
             self.assertEqual(result.returncode, 1)
