@@ -2519,7 +2519,9 @@ mod tests {
         let _env = IsolatedApiKeyEnv::set_openai("canary-loopback-at-secret");
         let _circuit = OauthShortCircuit::enable();
         let cache_file = default_cache_path();
-        assert!(!cache_file.exists(), "precondition");
+        let before = cache_file
+            .exists()
+            .then(|| std::fs::read(&cache_file).expect("snapshot"));
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2552,10 +2554,14 @@ mod tests {
             crate::adapters::openai::take_catalog_lookups().is_empty(),
             "a confused loopback provider must not call catalog"
         );
-        assert!(
-            !cache_file.exists(),
-            "refused provider must not create a cache"
-        );
+        if let Some(before) = before {
+            assert_eq!(std::fs::read(&cache_file).expect("still"), before);
+        } else {
+            assert!(
+                !cache_file.exists(),
+                "refused provider must not create a cache"
+            );
+        }
     }
 
     fn write_openai_cache(path: &std::path::Path, tokens: u32) -> Vec<u8> {
