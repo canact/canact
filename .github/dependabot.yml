@@ -11,6 +11,10 @@ updates:
     commit-message:
       prefix: "deps"
     groups:
+      wiremux:
+        patterns:
+          - "wiremux"
+          - "wiremux-auth"
       cargo-minor-patch:
         patterns:
           - "*"
