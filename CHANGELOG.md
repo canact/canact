@@ -3,6 +3,14 @@
 release-please writes version headings from conventional commit
 titles on `main`. Do not keep an Unreleased section.
 
+## [0.12.14](https://github.com/canact/canact/compare/v0.12.13...v0.12.14) (2026-12-24)
+
+
+### Bug Fixes
+
+* consume wiremux 0.12.0 ([#481](https://github.com/canact/canact/issues/481)) ([6f6a879](https://github.com/canact/canact/commit/6f6a879d3ce21066a8ecd791a3257bd308730a73)), refs [#478](https://github.com/canact/canact/issues/478) [#479](https://github.com/canact/canact/issues/479)
+* reject a letter glued onto the protocol token ([#485](https://github.com/canact/canact/issues/485)) ([6f118e7](https://github.com/canact/canact/commit/6f118e7fde6c9936d38bc8d27501f78950cf3fda))
+
 ## [0.12.13](https://github.com/canact/canact/compare/v0.12.12...v0.12.13) (2026-12-13)
 
 
