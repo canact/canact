@@ -14,6 +14,7 @@ use wiremux::ir::{IrItem, IrPart, IrRequest, IrSampling, IrStreamEvent, IrTool};
 use wiremux::{ClientError, ListedModel as WireListed, TransientKind, WireClient};
 use wiremux_auth::{AnyTokenProvider, LoadOptions, StaticToken, parse_profile_str};
 
+use crate::catalog::ListedModel;
 use crate::client::{
     CatalogPriors, ProbeClient, ProbeContent, ProbeContentPart, ProbeFinish, ProbeRequest,
     ProbeResponse, ProbeRole, ProbeStreamChunk, ProbeToolCall, ProbeUsage,
@@ -127,17 +128,6 @@ impl ProbeClient for OpenAiCompatClient {
     }
 }
 
-/// One row from `GET /models`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ListedModel {
-    /// Provider model id.
-    pub id: String,
-    /// Catalog window when the host sent one.
-    pub advertised_context_tokens: Option<u32>,
-    /// `Some(true)` when the host lists image input. Absence stays `None`.
-    pub supports_vision: Option<bool>,
-}
-
 /// Catalog hints from `/models` and, on Ollama, native `/api/show`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostCatalogHints {
@@ -145,66 +135,6 @@ pub struct HostCatalogHints {
     pub advertised_context_tokens: Option<u32>,
     /// `Some(true)` only when the host lists image input.
     pub supports_vision: Option<bool>,
-}
-
-/// Catalog window from a `/models` object.
-pub fn advertised_context_from_model_object(model: &Value) -> Option<u32> {
-    json_positive_u32(model.get("context_length"))
-        .or_else(|| json_positive_u32(model.get("max_input_tokens")))
-        .or_else(|| json_positive_u32(model.get("context_window")))
-}
-
-/// `Some(true)` when `/models` lists image input. Never `Some(false)`.
-pub fn vision_from_model_object(model: &Value) -> Option<bool> {
-    let modalities = model
-        .pointer("/architecture/input_modalities")
-        .and_then(Value::as_array)?;
-    modalities
-        .iter()
-        .any(|m| {
-            matches!(
-                m.as_str().map(str::to_ascii_lowercase).as_deref(),
-                Some("image" | "vision")
-            )
-        })
-        .then_some(true)
-}
-
-/// Catalog window from Ollama `/api/show`.
-pub fn advertised_context_from_ollama_show(show: &Value) -> Option<u32> {
-    json_positive_u32(show.get("context_length")).or_else(|| {
-        let info = show.get("model_info")?.as_object()?;
-        info.iter().find_map(|(key, val)| {
-            key.ends_with("context_length")
-                .then(|| json_positive_u32(Some(val)))
-                .flatten()
-        })
-    })
-}
-
-/// Vision prior from Ollama `/api/show`.
-pub fn vision_from_ollama_show(show: &Value) -> Option<bool> {
-    show.pointer("/details/families")
-        .and_then(Value::as_array)
-        .and_then(|families| {
-            families
-                .iter()
-                .any(|f| {
-                    matches!(
-                        f.as_str().map(str::to_ascii_lowercase).as_deref(),
-                        Some(name) if name.contains("vision") || name.contains("clip")
-                    )
-                })
-                .then_some(true)
-        })
-}
-
-/// Match a listed row to the probe model id.
-pub fn advertised_context_for_model(models: &[ListedModel], model_id: &str) -> Option<u32> {
-    models
-        .iter()
-        .find(|model| model.id == model_id)
-        .and_then(|model| model.advertised_context_tokens)
 }
 
 /// `GET {base}/models`. 404 yields an empty list so the CLI can require `--model`.
@@ -854,23 +784,11 @@ fn skip_secret_key(input: &str, mut i: usize) -> usize {
     i
 }
 
-fn json_positive_u32(value: Option<&Value>) -> Option<u32> {
-    let n = match value? {
-        Value::Number(num) => num.as_u64().or_else(|| {
-            num.as_f64()
-                .filter(|f| f.is_finite() && *f > 0.0)
-                .map(|f| f as u64)
-        })?,
-        Value::String(s) => s.parse().ok()?,
-        _ => return None,
-    };
-    u32::try_from(n).ok().filter(|n| *n > 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::CapabilityLevel;
+    use crate::catalog::advertised_context_for_model;
     use crate::client::ProbeMessage;
     use crate::client::ProbeTool;
     use crate::runner::resolve_probe;
@@ -1469,18 +1387,6 @@ mod tests {
             "first request must be GET /models, got {}",
             seen[0]
         );
-    }
-
-    #[test]
-    fn advertised_context_from_anthropic_max_input() {
-        let model = serde_json::json!({"id": "claude", "max_input_tokens": 200_000});
-        assert_eq!(advertised_context_from_model_object(&model), Some(200_000));
-    }
-
-    #[test]
-    fn advertised_context_from_grok_build_context_window() {
-        let model = serde_json::json!({"id": "grok-4.6", "context_window": 500_000});
-        assert_eq!(advertised_context_from_model_object(&model), Some(500_000));
     }
 
     #[test]

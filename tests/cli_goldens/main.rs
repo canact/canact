@@ -80,6 +80,10 @@ fn export_help_lists_aider_and_cline() {
     assert!(help.contains("advertised context"), "{help}");
     assert!(help.contains("from the repo"), "{help}");
     assert!(help.contains("Paste this file into Cline"), "{help}");
+    assert!(
+        help.contains("shell out") && help.contains("cli feature"),
+        "{help}"
+    );
 }
 
 #[test]
@@ -87,6 +91,10 @@ fn mcp_help_mentions_probe_model() {
     let help = stdout_of(&["mcp", "--help"]);
     assert!(
         help.contains("probe_model") || help.contains("host-policy"),
+        "{help}"
+    );
+    assert!(
+        help.contains("shell out") && help.contains("cli feature"),
         "{help}"
     );
 }

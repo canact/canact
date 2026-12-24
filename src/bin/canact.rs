@@ -33,13 +33,15 @@ struct Cli {
 enum Command {
     /// Probe a model and print host-policy results
     Probe(ProbeArgs),
-    /// Write Aider or Cline overlay files from a cached probe
+    /// Write Aider or Cline overlay files from a cached probe.
+    /// A host may shell out to this command instead of enabling the cli feature.
     Export(ExportArgs),
     /// Plumbing table from cached probes (pass / degraded / fail / skipped, no rank)
     Matrix(MatrixArgs),
     /// Print the cache path or list cached models
     Cache(CacheArgs),
-    /// Serve MCP stdio (`probe_model` returns host-policy JSON, not TTFT)
+    /// Serve MCP stdio (`probe_model` returns host-policy JSON, not TTFT).
+    /// A host may shell out to this command instead of enabling the cli feature.
     Mcp(McpArgs),
 }
 
