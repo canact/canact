@@ -63,15 +63,25 @@ pub use tool_digest::probe_tools_digest;
 #[cfg(feature = "runtime")]
 pub use probes::{OVERSIZE_MAX_TOKENS, parse_max_output_cap, planned_context_rungs};
 
+// Catalog parsers are on `runtime`. A host reads
+// `advertised_context_tokens` and `supports_vision` from JSON it
+// already fetched. `list_models` stays on `openai` (wiremux HTTP).
+#[cfg(feature = "runtime")]
+mod catalog;
+#[cfg(feature = "runtime")]
+pub use catalog::{
+    ListedModel, advertised_context_for_model, advertised_context_from_model_object,
+    advertised_context_from_ollama_show, listed_models_from_body, vision_from_model_object,
+    vision_from_ollama_show,
+};
+
 #[cfg(all(feature = "runtime", feature = "openai"))]
 mod adapters;
 #[cfg(all(feature = "runtime", feature = "openai"))]
 pub use adapters::openai::{
-    HostCatalogHints, ListedModel, OpenAiCompatClient, advertised_context_for_model,
-    advertised_context_from_model_object, advertised_context_from_ollama_show, list_model_ids,
-    list_models, lookup_advertised_context, lookup_host_catalog, merge_advertised_context,
-    merge_vision_catalog, resolve_advertised_context, resolve_host_catalog,
-    vision_from_model_object, vision_from_ollama_show,
+    HostCatalogHints, OpenAiCompatClient, list_model_ids, list_models, lookup_advertised_context,
+    lookup_host_catalog, merge_advertised_context, merge_vision_catalog,
+    resolve_advertised_context, resolve_host_catalog,
 };
 
 // Aider/Cline overlays and MCP stay off the Bline pin
