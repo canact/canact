@@ -1501,6 +1501,11 @@ mod tests {
         (dir, cache_path.to_str().expect("utf8").to_owned())
     }
 
+    fn process_env_lock() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     struct IsolatedHome {
         _lock: MutexGuard<'static, ()>,
         prev_home: Option<OsString>,
@@ -1511,8 +1516,7 @@ mod tests {
 
     impl IsolatedHome {
         fn new() -> Self {
-            static LOCK: Mutex<()> = Mutex::new(());
-            let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let lock = process_env_lock();
             let dir = tempfile::tempdir().expect("temp home");
             let prev_home = std::env::var_os("HOME");
             let prev_userprofile = std::env::var_os("USERPROFILE");
@@ -2159,6 +2163,7 @@ mod tests {
 
     #[test]
     fn expand_tilde_joins_home_for_export_dir() {
+        let _lock = process_env_lock();
         let home = dirs::home_dir().expect("home");
         assert_eq!(
             expand_tilde(PathBuf::from("~/overlays")),
