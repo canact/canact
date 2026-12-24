@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bash_argv import bash_argv, bash_path
+
 SCRIPT = Path(__file__).resolve().parent / "attach-release-signatures.sh"
 
 
@@ -16,7 +18,7 @@ def run_script(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     merged = os.environ.copy()
     merged.update(env)
     return subprocess.run(
-        ["bash", str(SCRIPT)],
+        bash_argv(SCRIPT),
         capture_output=True,
         text=True,
         env=merged,
@@ -47,7 +49,7 @@ class AttachReleaseSignaturesTests(unittest.TestCase):
             )
             # Relative ARTIFACTS must still resolve when cwd is the parent.
             r = subprocess.run(
-                ["bash", str(SCRIPT)],
+                bash_argv(SCRIPT),
                 capture_output=True,
                 text=True,
                 cwd=td,
@@ -61,7 +63,12 @@ class AttachReleaseSignaturesTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn(f"from {artifacts.resolve()}", r.stdout)
+            printed = r.stdout.split(" from ", 1)[1].splitlines()[0]
+            if os.name == "nt":
+                self.assertTrue(printed.endswith("/artifacts"), printed)
+                self.assertNotEqual(printed, "artifacts")
+            else:
+                self.assertEqual(printed, str(artifacts.resolve()))
             subjects = [
                 line.removeprefix("SUBJECT: ")
                 for line in r.stdout.splitlines()
@@ -81,7 +88,7 @@ class AttachReleaseSignaturesTests(unittest.TestCase):
             r = run_script(
                 {
                     "DRY_RUN": "1",
-                    "ARTIFACTS": td,
+                    "ARTIFACTS": bash_path(Path(td)),
                     "TAG": "v0.1.1",
                     "REPO": "canact/canact",
                 }
@@ -94,7 +101,7 @@ class AttachReleaseSignaturesTests(unittest.TestCase):
             r = run_script(
                 {
                     "DRY_RUN": "1",
-                    "ARTIFACTS": td,
+                    "ARTIFACTS": bash_path(Path(td)),
                     "TAG": "v0.1.0-stealth.1",
                     "REPO": "canact/canact",
                 }

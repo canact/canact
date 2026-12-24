@@ -8,6 +8,8 @@ import subprocess
 import unittest
 from pathlib import Path
 
+from bash_argv import bash_argv
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "sign-git-tag.sh"
 
@@ -19,7 +21,7 @@ class SignGitTagTests(unittest.TestCase):
 
     def test_rejects_empty_tag(self) -> None:
         proc = subprocess.run(
-            ["bash", str(SCRIPT)],
+            bash_argv(SCRIPT),
             cwd=ROOT,
             env={**os.environ, "TAG": ""},
             capture_output=True,
@@ -31,7 +33,7 @@ class SignGitTagTests(unittest.TestCase):
 
     def test_rejects_non_semver_tag(self) -> None:
         proc = subprocess.run(
-            ["bash", str(SCRIPT)],
+            bash_argv(SCRIPT),
             cwd=ROOT,
             env={**os.environ, "TAG": "v0.2.0-rc.1"},
             capture_output=True,

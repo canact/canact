@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bash_argv import bash_argv
+
 SCRIPT = Path(__file__).resolve().parent / "publish-crates.sh"
 
 
@@ -23,7 +25,7 @@ def run_script(env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[st
     merged.pop("CARGO_REGISTRY_TOKEN", None)
     merged.update(env)
     return subprocess.run(
-        ["bash", str(SCRIPT)],
+        bash_argv(SCRIPT),
         capture_output=True,
         text=True,
         env=merged,

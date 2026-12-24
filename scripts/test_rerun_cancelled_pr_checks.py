@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bash_argv import bash_argv, bash_path
+
 SCRIPT = Path(__file__).resolve().parent / "rerun-cancelled-pr-checks.sh"
 
 
@@ -20,7 +22,7 @@ def run_script(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     merged.pop("GITHUB_REPOSITORY", None)
     merged.update(env)
     return subprocess.run(
-        ["bash", str(SCRIPT)],
+        bash_argv(SCRIPT),
         capture_output=True,
         text=True,
         env=merged,
@@ -34,7 +36,7 @@ def write_gh(bin_dir: Path, log: Path, view: dict[str, object], heads: list[str]
     head_prints = "".join(f"  printf '%s\\n' '{h}'\n" for h in heads)
     gh.write_text(
         "#!/bin/bash\n"
-        f"printf '%s\\n' \"$*\" >> '{log}'\n"
+        f"printf '%s\\n' \"$*\" >> '{bash_path(log)}'\n"
         "if [ \"$1\" = pr ] && [ \"$2\" = list ]; then\n"
         f"{head_prints}"
         "  exit 0\n"

@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from bash_argv import bash_argv, bash_path
+
 SCRIPT = Path(__file__).resolve().parent / "apply-release-notes.sh"
 
 
@@ -23,7 +25,7 @@ def run_script(
     merged.pop("RELEASE_NOTES_TAG", None)
     merged.update(env)
     return subprocess.run(
-        ["bash", str(SCRIPT)],
+        bash_argv(SCRIPT),
         capture_output=True,
         text=True,
         env=merged,
@@ -48,13 +50,15 @@ class ApplyReleaseNotesTests(unittest.TestCase):
     def test_notes_file_dry_run(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             notes = Path(td) / "RELEASE_NOTES.md"
-            notes.write_text("canact 0.1.2 notes\n", encoding="utf-8")
+            notes.write_text(
+                "canact 0.1.2 notes\n", encoding="utf-8", newline="\n"
+            )
             r = run_script(
                 {
                     "TAG": "v0.1.2",
                     "GH_REPO": "canact/canact",
                     "DRY_RUN": "1",
-                    "NOTES_FILE": str(notes),
+                    "NOTES_FILE": bash_path(notes),
                 }
             )
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -71,7 +75,7 @@ class ApplyReleaseNotesTests(unittest.TestCase):
                     "TAG": "v0.1.2",
                     "GH_REPO": "canact/canact",
                     "DRY_RUN": "1",
-                    "NOTES_FILE": str(notes),
+                    "NOTES_FILE": bash_path(notes),
                 }
             )
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -145,7 +149,7 @@ class ApplyReleaseNotesTests(unittest.TestCase):
             gh = fake_bin / "gh"
             gh.write_text(
                 "#!/bin/bash\n"
-                f"printf '%s\\n' \"$*\" >> '{log}'\n"
+                f"printf '%s\\n' \"$*\" >> '{bash_path(log)}'\n"
                 "if [ \"$1\" = release ] && [ \"$2\" = view ]; then\n"
                 "  exit 1\n"
                 "fi\n"
@@ -158,7 +162,7 @@ class ApplyReleaseNotesTests(unittest.TestCase):
                 {
                     "TAG": "v0.1.2",
                     "GH_REPO": "canact/canact",
-                    "NOTES_FILE": str(notes),
+                    "NOTES_FILE": bash_path(notes),
                     "GH_TOKEN": "test",
                     "PATH": env_path,
                 }
@@ -178,7 +182,7 @@ class ApplyReleaseNotesTests(unittest.TestCase):
             gh = fake_bin / "gh"
             gh.write_text(
                 "#!/bin/bash\n"
-                f"printf '%s\\n' \"$*\" >> '{log}'\n"
+                f"printf '%s\\n' \"$*\" >> '{bash_path(log)}'\n"
                 "if [ \"$1\" = api ] && [ \"$2\" != -X ]; then\n"
                 "  printf '%s\\n' 'from branch'\n"
                 "  exit 0\n"
@@ -224,7 +228,7 @@ class ApplyReleaseNotesTests(unittest.TestCase):
             gh = fake_bin / "gh"
             gh.write_text(
                 "#!/bin/bash\n"
-                f"printf '%s\\n' \"$*\" >> '{log}'\n"
+                f"printf '%s\\n' \"$*\" >> '{bash_path(log)}'\n"
                 "if [ \"$1\" = api ] && [ \"$2\" != -X ]; then\n"
                 "  printf '%s\\n' "
                 "'{\"message\":\"Not Found\","
@@ -237,7 +241,7 @@ class ApplyReleaseNotesTests(unittest.TestCase):
                 "if [ \"$1\" = release ] && [ \"$2\" = edit ]; then\n"
                 "  while [ $# -gt 0 ]; do\n"
                 "    if [ \"$1\" = --notes-file ]; then\n"
-                f"      cat \"$2\" > '{notes_seen}'\n"
+                f"      cat \"$2\" > '{bash_path(notes_seen)}'\n"
                 "      break\n"
                 "    fi\n"
                 "    shift\n"
