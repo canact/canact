@@ -41,13 +41,13 @@ version = "=2.5.9"
 optional = true
 
 [dependencies.wiremux]
-version = "0.12.1"
+version = "0.12.2"
 optional = true
 default-features = false
 features = ["client"]
 
 [dependencies.wiremux-auth]
-version = "0.12.1"
+version = "0.12.2"
 optional = true
 
 [dev-dependencies]
