@@ -18,10 +18,19 @@ pub struct ListedModel {
 }
 
 /// Catalog window from a `/models` object.
+///
+/// First positive `u32` wins, in order: `max_model_len`,
+/// `context_length`, `n_ctx_train`, `max_context_length`,
+/// `max_input_tokens`, `context_window`, `inputTokenLimit`.
+/// Zero and other non-positive values fall through.
 pub fn advertised_context_from_model_object(model: &Value) -> Option<u32> {
-    json_positive_u32(model.get("context_length"))
+    json_positive_u32(model.get("max_model_len"))
+        .or_else(|| json_positive_u32(model.get("context_length")))
+        .or_else(|| json_positive_u32(model.get("n_ctx_train")))
+        .or_else(|| json_positive_u32(model.get("max_context_length")))
         .or_else(|| json_positive_u32(model.get("max_input_tokens")))
         .or_else(|| json_positive_u32(model.get("context_window")))
+        .or_else(|| json_positive_u32(model.get("inputTokenLimit")))
 }
 
 /// `Some(true)` when `/models` lists image input. Never `Some(false)`.
@@ -52,8 +61,29 @@ pub fn advertised_context_from_ollama_show(show: &Value) -> Option<u32> {
     })
 }
 
-/// Vision prior from Ollama `/api/show`.
+/// Vision prior from Ollama `/api/show`. Never `Some(false)`.
+///
+/// A `capabilities` entry that is exactly `vision` after ASCII
+/// lowercase wins. Otherwise a `details.families` substring of
+/// `vision` or `clip`.
 pub fn vision_from_ollama_show(show: &Value) -> Option<bool> {
+    capabilities_vision(show).or_else(|| families_vision(show))
+}
+
+fn capabilities_vision(show: &Value) -> Option<bool> {
+    let capabilities = show.get("capabilities").and_then(Value::as_array)?;
+    capabilities
+        .iter()
+        .any(|cap| {
+            matches!(
+                cap.as_str().map(str::to_ascii_lowercase).as_deref(),
+                Some("vision")
+            )
+        })
+        .then_some(true)
+}
+
+fn families_vision(show: &Value) -> Option<bool> {
     show.pointer("/details/families")
         .and_then(Value::as_array)
         .and_then(|families| {
@@ -79,13 +109,27 @@ pub fn advertised_context_for_model(models: &[ListedModel], model_id: &str) -> O
 
 /// Rows from a `/models` JSON body the host already fetched.
 ///
-/// `data` is the OpenAI-compat array. A single model object is one row.
+/// A `data` array, else a `models` array, else one object with `id`.
 /// This does not dial HTTP.
 pub fn listed_models_from_body(body: &Value) -> Vec<ListedModel> {
     if let Some(rows) = body.get("data").and_then(Value::as_array) {
         return rows.iter().filter_map(listed_model_from_object).collect();
     }
+    if let Some(rows) = body.get("models").and_then(Value::as_array) {
+        return rows
+            .iter()
+            .filter_map(listed_model_from_models_row)
+            .collect();
+    }
     listed_model_from_object(body).into_iter().collect()
+}
+
+fn listed_model(model: &Value, id: String) -> ListedModel {
+    ListedModel {
+        id,
+        advertised_context_tokens: advertised_context_from_model_object(model),
+        supports_vision: vision_from_model_object(model),
+    }
 }
 
 fn listed_model_from_object(model: &Value) -> Option<ListedModel> {
@@ -93,11 +137,18 @@ fn listed_model_from_object(model: &Value) -> Option<ListedModel> {
         .get("id")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())?;
-    Some(ListedModel {
-        id: id.to_owned(),
-        advertised_context_tokens: advertised_context_from_model_object(model),
-        supports_vision: vision_from_model_object(model),
-    })
+    Some(listed_model(model, id.to_owned()))
+}
+
+fn listed_model_from_models_row(model: &Value) -> Option<ListedModel> {
+    let id = models_row_id(model.get("id")).or_else(|| models_row_id(model.get("name")))?;
+    Some(listed_model(model, id))
+}
+
+fn models_row_id(value: Option<&Value>) -> Option<String> {
+    let raw = value.and_then(Value::as_str).filter(|id| !id.is_empty())?;
+    let id = raw.strip_prefix("models/").unwrap_or(raw);
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 fn json_positive_u32(value: Option<&Value>) -> Option<u32> {
@@ -174,5 +225,245 @@ mod tests {
         let one = serde_json::json!({"id": "solo", "context_length": 1024});
         assert_eq!(listed_models_from_body(&one)[0].id, "solo");
         assert!(listed_models_from_body(&serde_json::json!({"data": []})).is_empty());
+    }
+
+    #[test]
+    fn advertised_context_reads_vllm_and_llamacpp() {
+        let cases: &[(&str, Option<u32>)] = &[
+            (
+                r#"{"id":"Qwen/Qwen3-0.6B","max_model_len":8192}"#,
+                Some(8192),
+            ),
+            (r#"{"id":"llama","n_ctx_train":131072}"#, Some(131_072)),
+            (r#"{"id":"m","max_context_length":32768}"#, Some(32_768)),
+            (r#"{"max_model_len":0,"context_length":8192}"#, Some(8192)),
+            (
+                r#"{"max_model_len":8192,"context_length":32768}"#,
+                Some(8192),
+            ),
+            (
+                r#"{"max_model_len":"0","n_ctx_train":"131072"}"#,
+                Some(131_072),
+            ),
+            (r#"{"max_model_len":"8192"}"#, Some(8192)),
+            (r#"{"max_model_len":-1,"context_window":4096}"#, Some(4096)),
+            (r#"{"max_model_len":8192.9}"#, Some(8192)),
+            (
+                r#"{"max_model_len":0.5,"inputTokenLimit":1024}"#,
+                Some(1024),
+            ),
+            (
+                r#"{"max_model_len":5000000000,"context_length":8192}"#,
+                Some(8192),
+            ),
+            (r#"{"max_model_len":null,"context_length":100}"#, Some(100)),
+            (r#"{"inputTokenLimit":1048576}"#, Some(1_048_576)),
+            (
+                r#"{"context_length":4096,"inputTokenLimit":1048576}"#,
+                Some(4096),
+            ),
+            (
+                r#"{"context_length":4096,"max_input_tokens":200000}"#,
+                Some(4096),
+            ),
+            (
+                r#"{"context_length":4096,"context_window":128000}"#,
+                Some(4096),
+            ),
+            (
+                r#"{"context_length":4096,"n_ctx_train":131072}"#,
+                Some(4096),
+            ),
+            (
+                r#"{"max_input_tokens":200000,"context_window":128000}"#,
+                Some(200_000),
+            ),
+            (
+                r#"{"max_model_len":8192,"max_input_tokens":200000}"#,
+                Some(8192),
+            ),
+            (
+                r#"{"max_model_len":8192,"context_window":128000}"#,
+                Some(8192),
+            ),
+            (
+                r#"{"n_ctx_train":131072,"context_window":8192}"#,
+                Some(131_072),
+            ),
+            (
+                r#"{"n_ctx_train":131072,"max_input_tokens":200000}"#,
+                Some(131_072),
+            ),
+            (
+                r#"{"max_context_length":32768,"context_window":8192}"#,
+                Some(32_768),
+            ),
+            (
+                r#"{"max_context_length":32768,"max_input_tokens":200000}"#,
+                Some(32_768),
+            ),
+            (r#"{"n_ctx":4096}"#, None),
+            (r#"{"n_ctx":4096,"context_window":8192}"#, Some(8192)),
+            (r#"{"outputTokenLimit":65536}"#, None),
+        ];
+        for &(body, want) in cases {
+            let model = serde_json::from_str(body).expect("json");
+            assert_eq!(advertised_context_from_model_object(&model), want, "{body}");
+        }
+        let listed = listed_models_from_body(
+            &serde_json::json!({"data":[{"id":"Qwen/Qwen3-0.6B","max_model_len":8192}]}),
+        );
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "Qwen/Qwen3-0.6B");
+        assert_eq!(listed[0].advertised_context_tokens, Some(8192));
+        assert_eq!(listed[0].supports_vision, None);
+    }
+
+    #[test]
+    fn listed_models_reads_gemini_and_ollama_tags() {
+        let cases: &[(&str, Option<&str>, Option<u32>)] = &[
+            (
+                r#"{"models":[{"name":"models/gemini-2.5-flash","inputTokenLimit":1048576}]}"#,
+                Some("gemini-2.5-flash"),
+                Some(1_048_576),
+            ),
+            (
+                r#"{"models":[{"name":"qwen3:8b"}]}"#,
+                Some("qwen3:8b"),
+                None,
+            ),
+            (
+                r#"{"models":[{"name":"models/foo/bar"}]}"#,
+                Some("foo/bar"),
+                None,
+            ),
+            (
+                r#"{"models":[{"name":"models/models/gemini-2.5-flash"}]}"#,
+                Some("models/gemini-2.5-flash"),
+                None,
+            ),
+            (
+                r#"{"models":[{"name":"library/qwen3:8b"}]}"#,
+                Some("library/qwen3:8b"),
+                None,
+            ),
+            (
+                r#"{"models":[{"name":"Models/Gemini"}]}"#,
+                Some("Models/Gemini"),
+                None,
+            ),
+            (r#"{"models":[{"name":"models/"}]}"#, None, None),
+            (
+                r#"{"models":[{"id":"custom","name":"models/gemini-2.5-flash"}]}"#,
+                Some("custom"),
+                None,
+            ),
+            (
+                r#"{"models":[{"id":"models/gemini-2.5-flash"}]}"#,
+                Some("gemini-2.5-flash"),
+                None,
+            ),
+            (
+                r#"{"models":[{"id":"","name":"qwen3:8b"}]}"#,
+                Some("qwen3:8b"),
+                None,
+            ),
+            (
+                r#"{"models":[{"id":"models/","name":"qwen3:8b"}]}"#,
+                Some("qwen3:8b"),
+                None,
+            ),
+            (
+                r#"{"data":[{"id":"from-data","context_length":10},{"id":""},{"id":"","name":"qwen3:8b"}],"models":[{"name":"from-models"}]}"#,
+                Some("from-data"),
+                Some(10),
+            ),
+            (r#"{"data":[],"models":[{"name":"qwen3:8b"}]}"#, None, None),
+            (
+                r#"{"id":"solo","context_length":1024}"#,
+                Some("solo"),
+                Some(1024),
+            ),
+            (
+                r#"{"data":[{"id":"models/gemini-2.5-flash"}]}"#,
+                Some("models/gemini-2.5-flash"),
+                None,
+            ),
+            (
+                r#"{"id":"models/gemini-2.5-flash"}"#,
+                Some("models/gemini-2.5-flash"),
+                None,
+            ),
+            (r#"{"name":"qwen3:8b"}"#, None, None),
+            (r#"{"models":[],"id":"solo"}"#, None, None),
+            (
+                r#"{"data":{"id":"not-a-list"},"models":[{"name":"qwen3:8b"}]}"#,
+                Some("qwen3:8b"),
+                None,
+            ),
+            (
+                r#"{"models":[{"name":"models/gemini-2.5-flash","outputTokenLimit":65536}]}"#,
+                Some("gemini-2.5-flash"),
+                None,
+            ),
+        ];
+        for &(body, id, window) in cases {
+            let listed = listed_models_from_body(&serde_json::from_str(body).expect("json"));
+            let Some(id) = id else {
+                assert!(listed.is_empty(), "{body}");
+                continue;
+            };
+            assert_eq!(listed.len(), 1, "{body}");
+            assert_eq!(listed[0].id, id, "{body}");
+            assert_eq!(listed[0].advertised_context_tokens, window, "{body}");
+            assert_eq!(listed[0].supports_vision, None, "{body}");
+        }
+        let showish = serde_json::json!({
+            "models": [{
+                "name": "gemma3",
+                "capabilities": ["vision"],
+                "details": {"families": ["clip"]}
+            }]
+        });
+        let listed = listed_models_from_body(&showish);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "gemma3");
+        assert_eq!(listed[0].advertised_context_tokens, None);
+        assert_eq!(listed[0].supports_vision, None);
+        assert_eq!(vision_from_ollama_show(&showish["models"][0]), Some(true));
+    }
+
+    #[test]
+    fn ollama_show_vision_reads_capabilities() {
+        let cases: &[(&str, Option<bool>)] = &[
+            (
+                r#"{"capabilities":["completion","vision"],"details":{"families":["qwen2"]}}"#,
+                Some(true),
+            ),
+            (r#"{"details":{"families":["clip"]}}"#, Some(true)),
+            (
+                r#"{"capabilities":["completion"],"details":{"families":["qwen2"]}}"#,
+                None,
+            ),
+            (r#"{"capabilities":["completion"]}"#, None),
+            (r#"{}"#, None),
+            (
+                r#"{"capabilities":["completion"],"details":{"families":["llava-vision"]}}"#,
+                Some(true),
+            ),
+            (r#"{"capabilities":["Vision"]}"#, Some(true)),
+            (r#"{"capabilities":["envision"]}"#, None),
+            (r#"{"capabilities":[1,"vision"]}"#, Some(true)),
+        ];
+        for &(body, want) in cases {
+            let show = serde_json::from_str(body).expect("json");
+            assert_eq!(vision_from_ollama_show(&show), want, "{body}");
+        }
+        let both = serde_json::json!({
+            "model_info": {"llama.context_length": 8192},
+            "capabilities": ["vision"]
+        });
+        assert_eq!(vision_from_ollama_show(&both), Some(true));
+        assert_eq!(advertised_context_from_ollama_show(&both), Some(8192));
     }
 }
