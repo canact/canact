@@ -3,6 +3,13 @@
 release-please writes version headings from conventional commit
 titles on `main`. Do not keep an Unreleased section.
 
+## [0.13.0](https://github.com/canact/canact/compare/v0.12.14...v0.13.0) (2026-12-25)
+
+
+### Features
+
+* parse catalog JSON on the runtime feature ([#487](https://github.com/canact/canact/issues/487)) ([62e8bb9](https://github.com/canact/canact/commit/62e8bb9e39ed43300887fcdf41f98a4ad583c8dc))
+
 ## [0.12.14](https://github.com/canact/canact/compare/v0.12.13...v0.12.14) (2026-12-24)
 
 
