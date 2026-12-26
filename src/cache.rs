@@ -1604,10 +1604,12 @@ fn key_knobs_match_suite(
 /// that block. Epoch 3 keeps a split rename only when each half is
 /// paired inside one block. Epoch 2 ignores a syntax mark that sits
 /// inside a string.
-/// `context_faithfulness` 8 keeps the unit on a decimal (`2840.0
-/// seconds` is not `2840` ms; `2.840 seconds` and `2.84seconds` are).
-/// `WH-4481.0` and `proto-9.2.11.1` are not the markers. A sentence
-/// dot still matches. Epoch 7 grades `WH-4481`, `proto-9.2.11`, and
+/// `context_faithfulness` 11 rejects a letter or digit glued onto
+/// `proto` (`doneproto-9.2.11`). Epoch 8 keeps the unit on a decimal
+/// (`2840.0 seconds` is not `2840` ms; `2.840 seconds` and
+/// `2.84seconds` are). `WH-4481.0` and `proto-9.2.11.1` are not the
+/// markers. A sentence dot still matches. Epoch 7 grades `WH-4481`,
+/// `proto-9.2.11`, and
 /// heartbeat `2840` / `2.84`. Compact `2840m` and `2840 m` are
 /// minutes. `2.84 m` or `2.84 h` on that number is not `2840` ms.
 /// `2840`, `2840 ms`, and `2.84s` stay. An `m` or `h` on another
@@ -2512,6 +2514,341 @@ mod tests {
             cache.profiles.is_empty(),
             "blank provider must not be stored"
         );
+    }
+
+    #[derive(Debug)]
+    struct EpochClaim {
+        name: String,
+        arm_epoch: u32,
+        comment_epoch: u32,
+    }
+
+    struct ParsedArm {
+        line: usize,
+        name: String,
+        epoch: u32,
+    }
+
+    const REQUIRED_RUSTDOC_LEADS: &[&str] = &[
+        "search_replace",
+        "context_faithfulness",
+        "vision",
+        "code_syntax",
+        "unified_diff",
+    ];
+
+    fn production_source(file: &str) -> &str {
+        file.split("\nmod tests {")
+            .next()
+            .expect("production source")
+    }
+
+    fn grader_fn_window(prod: &str) -> &str {
+        let start = prod
+            .find("/// Current grader epoch for a named dimension.")
+            .expect("current_grader_version doc");
+        let end = prod[start..]
+            .find("fn current_grader_map()")
+            .expect("current_grader_map");
+        &prod[start..start + end]
+    }
+
+    fn is_probe_name(name: &str) -> bool {
+        let mut chars = name.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        first.is_ascii_lowercase()
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    }
+
+    fn take_u32(text: &str) -> Option<(u32, &str)> {
+        let end = text
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(text.len());
+        if end == 0 {
+            return None;
+        }
+        let epoch = text[..end].parse().ok()?;
+        Some((epoch, &text[end..]))
+    }
+
+    fn explicit_arm(line: &str) -> Result<Option<(String, u32)>, String> {
+        let Some(rest) = line.trim().strip_prefix('"') else {
+            return Ok(None);
+        };
+        let Some(name_end) = rest.find('"') else {
+            return Ok(None);
+        };
+        let name = &rest[..name_end];
+        if !is_probe_name(name) {
+            return Ok(None);
+        }
+        let Some(after_arrow) = rest[name_end + 1..].trim_start().strip_prefix("=>") else {
+            return Ok(None);
+        };
+        let Some((epoch, _)) = take_u32(after_arrow.trim_start()) else {
+            return Err(format!("{name} match arm is not a decimal literal"));
+        };
+        Ok(Some((name.to_owned(), epoch)))
+    }
+
+    fn rustdoc_lead(line: &str) -> Option<(String, u32)> {
+        let rest = line.trim().strip_prefix("/// ")?.strip_prefix('`')?;
+        let name_end = rest.find('`')?;
+        let name = &rest[..name_end];
+        if !is_probe_name(name) {
+            return None;
+        }
+        let after = rest[name_end + 1..].strip_prefix(' ')?;
+        let (epoch, _) = take_u32(after)?;
+        Some((name.to_owned(), epoch))
+    }
+
+    /// Last `// N:` on a line. `// 5 and 6:` is not a marker: the colon
+    /// is not the next token after the first integer.
+    fn arm_comment_epoch(line: &str) -> Option<u32> {
+        let rest = line.trim().strip_prefix("//")?.trim_start();
+        let (epoch, after) = take_u32(rest)?;
+        after.trim_start().starts_with(':').then_some(epoch)
+    }
+
+    fn check_named_lead(
+        arms: &[ParsedArm],
+        leads: &[(String, u32)],
+        name: &str,
+        required: bool,
+        errors: &mut Vec<String>,
+    ) {
+        let mut matching = leads.iter().filter(|(lead_name, _)| lead_name == name);
+        let Some((_, lead_epoch)) = matching.next() else {
+            if required {
+                errors.push(format!("missing rustdoc lead for {name}"));
+            }
+            return;
+        };
+        if matching.next().is_some() {
+            errors.push(format!("duplicate rustdoc lead for {name}"));
+            return;
+        }
+        match arms.iter().find(|arm| arm.name == name) {
+            None => errors.push(format!(
+                "{name} rustdoc does not name an explicit match arm"
+            )),
+            Some(arm) if arm.epoch != *lead_epoch => errors.push(format!(
+                "{name} rustdoc says {lead_epoch}, match arm says {}",
+                arm.epoch
+            )),
+            Some(_) => {}
+        }
+    }
+
+    fn check_grader_epoch_comments(window: &str) -> Result<Vec<EpochClaim>, String> {
+        let lines: Vec<&str> = window.lines().collect();
+        let mut arms = Vec::new();
+        for (line, text) in lines.iter().enumerate() {
+            if let Some((name, epoch)) = explicit_arm(text)? {
+                arms.push(ParsedArm { line, name, epoch });
+            }
+        }
+        let mut leads = Vec::new();
+        for text in &lines {
+            if let Some(lead) = rustdoc_lead(text) {
+                leads.push(lead);
+            }
+        }
+        let mut errors = Vec::new();
+        let mut names: Vec<String> = REQUIRED_RUSTDOC_LEADS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        for (name, _) in &leads {
+            if !names.iter().any(|seen| seen == name) {
+                names.push(name.clone());
+            }
+        }
+        for name in &names {
+            let required = REQUIRED_RUSTDOC_LEADS.contains(&name.as_str());
+            check_named_lead(&arms, &leads, name, required, &mut errors);
+        }
+        let mut claims = Vec::new();
+        for (idx, arm) in arms.iter().enumerate() {
+            let start = if idx == 0 { 0 } else { arms[idx - 1].line + 1 };
+            let mut marker = None;
+            for text in &lines[start..arm.line] {
+                if let Some(epoch) = arm_comment_epoch(text) {
+                    marker = Some(epoch);
+                }
+            }
+            match marker {
+                Some(epoch) if epoch != arm.epoch => errors.push(format!(
+                    "{} arm comment says {epoch}, match arm says {}",
+                    arm.name, arm.epoch
+                )),
+                None if arm.name != "max_tokens_compliance" => errors.push(format!(
+                    "{} is missing an epoch comment; max_tokens_compliance is the only arm that may omit an epoch comment",
+                    arm.name
+                )),
+                _ => {}
+            }
+            claims.push(EpochClaim {
+                name: arm.name.clone(),
+                arm_epoch: arm.epoch,
+                comment_epoch: marker.unwrap_or(arm.epoch),
+            });
+        }
+        if errors.is_empty() {
+            Ok(claims)
+        } else {
+            Err(errors.join("\n"))
+        }
+    }
+
+    #[test]
+    fn current_grader_comments_match_the_match_arm() {
+        let prod = production_source(include_str!("cache.rs"));
+        let window = grader_fn_window(prod);
+        // The heartbeat decimal and the suite note stay in the window.
+        // They must not become claims. See the unrelated-numbers fixture.
+        assert!(window.contains("2840.0 seconds"), "{window}");
+        assert!(window.contains("stays 97"), "{window}");
+        assert!(
+            window.contains("on a `greet.rs` line"),
+            "unified_diff epoch 5 stays the greet.rs string rule"
+        );
+        assert!(
+            !window.contains("format card"),
+            "the v97 card note is not the unified_diff current epoch"
+        );
+
+        let claims = check_grader_epoch_comments(window).unwrap_or_else(|err| panic!("{err}"));
+        for name in REQUIRED_RUSTDOC_LEADS {
+            let count = claims.iter().filter(|claim| claim.name == *name).count();
+            assert_eq!(count, 1, "missing rustdoc lead for {name}");
+        }
+        for claim in &claims {
+            assert!(
+                DIMENSION_NAMES.contains(&claim.name.as_str()),
+                "{}",
+                claim.name
+            );
+            let live = current_grader_version(&claim.name);
+            assert_eq!(claim.arm_epoch, live, "{} source arm", claim.name);
+            assert_eq!(
+                claim.comment_epoch, live,
+                "{} comment says {}, match arm says {live}",
+                claim.name, claim.comment_epoch
+            );
+        }
+    }
+
+    #[test]
+    fn grader_epoch_comment_parser_flags_disagreement_and_ignores_other_numbers() {
+        let stale = "\
+/// `context_faithfulness` 8 keeps the unit on a decimal (`2840.0
+/// seconds` is not `2840` ms; `2.840 seconds` and `2.84seconds` are).
+// 11: a letter or digit glued onto `proto` (`doneproto-9.2.11`).
+\"context_faithfulness\" => 11,
+";
+        let err = check_grader_epoch_comments(stale).expect_err("stale lead");
+        assert!(
+            err.contains("context_faithfulness rustdoc says 8, match arm says 11"),
+            "{err}"
+        );
+        assert!(!err.contains("2840"), "{err}");
+
+        let comment_moves = "\
+/// `context_faithfulness` 12 rejects a letter or digit glued onto `proto`.
+// 11: a letter or digit glued onto `proto`.
+\"context_faithfulness\" => 11,
+";
+        let err = check_grader_epoch_comments(comment_moves).expect_err("comment moved");
+        assert!(err.contains("rustdoc says 12, match arm says 11"), "{err}");
+
+        let arm_moves = "\
+/// `context_faithfulness` 11 rejects a letter or digit glued onto `proto`.
+// 11: a letter or digit glued onto `proto`.
+\"context_faithfulness\" => 12,
+";
+        let err = check_grader_epoch_comments(arm_moves).expect_err("arm moved");
+        assert!(err.contains("rustdoc says 11, match arm says 12"), "{err}");
+        assert!(
+            err.contains("arm comment says 11, match arm says 12"),
+            "{err}"
+        );
+
+        let marker_moves = "\
+/// `context_faithfulness` 11 rejects a letter or digit glued onto `proto`.
+// 12: a letter or digit glued onto `proto`.
+\"context_faithfulness\" => 11,
+";
+        let err = check_grader_epoch_comments(marker_moves).expect_err("marker moved");
+        assert!(
+            err.contains("arm comment says 12, match arm says 11"),
+            "{err}"
+        );
+
+        let unrelated = r#"
+/// `search_replace` 4 counts the pair inside one block.
+/// `context_faithfulness` 4 keeps the planted token.
+/// Epoch 8 keeps the unit on a decimal (`2840.0` seconds).
+/// #181 format card is not this epoch.
+/// A cached score from an older epoch is probed again.
+/// `vision` 4 treats the mark as a read.
+/// `code_syntax` 4 counts the statement.
+/// `unified_diff` 4 counts the string on the line.
+// 4: search_replace
+"search_replace" => 4,
+// 2: older rule. Epoch 1 scored a different array. `4829.1` is not the code.
+// 8: history.
+// 4: context_faithfulness
+// 5 and 6: not a marker.
+// stays 97.
+"context_faithfulness" => 4,
+// 4: vision
+"vision" => 4,
+// 4: code_syntax
+"code_syntax" => 4,
+// 4: unified_diff
+"unified_diff" => 4,
+"#;
+        for needle in [
+            "2840.0",
+            "stays 97",
+            "#181",
+            "Epoch 8 keeps",
+            "// 5 and 6:",
+            "Epoch 1 scored",
+            "4829.1",
+            "format card",
+            "A cached score from an older epoch is probed again.",
+        ] {
+            assert!(unrelated.contains(needle), "{needle}");
+        }
+        let claims = check_grader_epoch_comments(unrelated).unwrap_or_else(|err| panic!("{err}"));
+        let forbidden = [97_u32, 2840, 8, 6, 5, 2, 1, 181];
+        assert!(!claims.is_empty());
+        for claim in &claims {
+            assert!(
+                !forbidden.contains(&claim.arm_epoch),
+                "{} arm {}",
+                claim.name,
+                claim.arm_epoch
+            );
+            assert!(
+                !forbidden.contains(&claim.comment_epoch),
+                "{} comment {}",
+                claim.name,
+                claim.comment_epoch
+            );
+            assert_eq!(claim.comment_epoch, claim.arm_epoch);
+        }
+        let faith = claims
+            .iter()
+            .find(|claim| claim.name == "context_faithfulness")
+            .expect("context_faithfulness");
+        assert_eq!(faith.arm_epoch, 4);
+        assert_eq!(faith.comment_epoch, 4);
     }
 }
 
