@@ -51,6 +51,7 @@ pub async fn probe_code_syntax<C: ProbeClient>(llm: &C) -> Result<ProbeResult, P
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(512),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;

@@ -64,6 +64,7 @@ Rename the function `greet` to `welcome` and change the greeting from \
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(500),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;
@@ -194,6 +195,7 @@ Rename the function `greet` to `welcome` and change the greeting from \
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(500),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;

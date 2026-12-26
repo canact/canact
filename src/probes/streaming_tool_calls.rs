@@ -51,6 +51,7 @@ pub async fn probe_streaming_tool_calls<C: ProbeClient>(
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(256),
+        cache: None,
     };
 
     let mut stream = std::pin::pin!(llm.stream_chat(request));
@@ -67,8 +68,11 @@ pub async fn probe_streaming_tool_calls<C: ProbeClient>(
     while let Some(chunk_result) = stream.next().await {
         match chunk_result {
             Ok(chunk) => {
-                got_any_chunk = true;
+                if !matches!(chunk, ProbeStreamChunk::EncodeLoss { .. }) {
+                    got_any_chunk = true;
+                }
                 match &chunk {
+                    ProbeStreamChunk::EncodeLoss { .. } => {}
                     ProbeStreamChunk::Finished { finish: reason } => {
                         finish = *reason;
                     }

@@ -41,6 +41,7 @@ pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeRes
         model: model.clone(),
         temperature: Some(0.0),
         max_tokens: Some(100),
+        cache: None,
     };
 
     let distraction_resp = llm.chat(request_distraction).await?;
@@ -61,6 +62,7 @@ pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeRes
         model,
         temperature: Some(0.0),
         max_tokens: Some(100),
+        cache: None,
     };
 
     let recall_resp = llm.chat(request_recall).await?;

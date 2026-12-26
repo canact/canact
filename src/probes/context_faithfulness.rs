@@ -66,6 +66,7 @@ pub async fn probe_context_faithfulness<C: ProbeClient>(
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(256),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;

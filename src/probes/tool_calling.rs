@@ -46,6 +46,7 @@ pub async fn probe_tool_calling<C: ProbeClient>(llm: &C) -> Result<ProbeResult, 
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(256),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;
@@ -178,6 +179,7 @@ pub async fn probe_complex_tool_calling<C: ProbeClient>(
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(512),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;
@@ -310,6 +312,7 @@ pub async fn probe_nested_arguments<C: ProbeClient>(llm: &C) -> Result<ProbeResu
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(512),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;
@@ -550,6 +553,7 @@ pub async fn probe_tool_selection_with<C: ProbeClient>(
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(512),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;
@@ -747,6 +751,7 @@ mod tests {
             tool_calls: Vec::new(),
             finish: ProbeFinish::Length,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let err = probe_tool_calling(&MockLlm { response })
             .await
@@ -771,6 +776,7 @@ mod tests {
                 tool_calls: vec![call("call_1", "read_file", arguments.clone())],
                 finish: ProbeFinish::Length,
                 usage: None,
+                encode_loss: Vec::new(),
             };
             let err = probe_tool_calling(&MockLlm { response })
                 .await
@@ -797,6 +803,7 @@ mod tests {
             tool_calls: vec![call("call_1", "read_file", serde_json::json!({"path": ""}))],
             finish: ProbeFinish::Stop,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let result = probe_tool_calling(&MockLlm { response })
             .await
@@ -833,6 +840,7 @@ mod tests {
             tool_calls: Vec::new(),
             finish: ProbeFinish::Stop,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let result = probe_tool_calling(&MockLlm { response })
             .await
@@ -857,6 +865,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 finish: ProbeFinish::Length,
                 usage: None,
+                encode_loss: Vec::new(),
             },
         })
         .await
@@ -875,6 +884,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 finish: ProbeFinish::Length,
                 usage: None,
+                encode_loss: Vec::new(),
             },
         })
         .await
@@ -893,6 +903,7 @@ mod tests {
                 tool_calls: Vec::new(),
                 finish: ProbeFinish::Length,
                 usage: None,
+                encode_loss: Vec::new(),
             },
         })
         .await
@@ -915,6 +926,7 @@ mod tests {
                 )],
                 finish: ProbeFinish::ToolCalls,
                 usage: None,
+                encode_loss: Vec::new(),
             };
             let result = probe_tool_calling(&MockLlm { response }).await.unwrap();
             assert_eq!(result.score, 0.0, "name={name:?}");
@@ -940,6 +952,7 @@ mod tests {
             ],
             finish: ProbeFinish::ToolCalls,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let result = probe_tool_calling(&MockLlm { response }).await.unwrap();
         assert_eq!(result.score, 1.0, "{result:?}");
@@ -957,6 +970,7 @@ mod tests {
             )],
             finish: ProbeFinish::ToolCalls,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let llm = MockLlm { response };
         let result = probe_tool_calling(&llm).await.unwrap();
@@ -976,6 +990,7 @@ mod tests {
                 )],
                 finish: ProbeFinish::ToolCalls,
                 usage: None,
+                encode_loss: Vec::new(),
             };
             let result = probe_tool_calling(&MockLlm { response }).await.unwrap();
             assert_eq!(result.score, 0.5, "path={path:?}");
@@ -994,6 +1009,7 @@ mod tests {
             )],
             finish: ProbeFinish::ToolCalls,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let result = probe_tool_calling(&MockLlm { response }).await.unwrap();
         assert_eq!(
@@ -1010,6 +1026,7 @@ mod tests {
             tool_calls: vec![call("call_1", "read_file", serde_json::json!({"path": 1}))],
             finish: ProbeFinish::ToolCalls,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let llm = MockLlm { response };
         let result = probe_tool_calling(&llm).await.unwrap();

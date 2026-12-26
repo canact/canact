@@ -19,6 +19,7 @@ pub async fn probe_max_output_tokens<C: ProbeClient>(llm: &C) -> Result<Option<u
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(OVERSIZE_MAX_TOKENS),
+        cache: None,
     };
     match llm.chat(request).await {
         Ok(_) => Ok(None),

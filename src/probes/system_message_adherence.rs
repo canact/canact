@@ -48,6 +48,7 @@ pub async fn probe_system_message_adherence<C: ProbeClient>(
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(64),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;

@@ -58,6 +58,7 @@ pub(crate) fn user_text(text: impl Into<String>) -> ProbeMessage {
         content: ProbeContent::Text(text.into()),
         tool_calls: None,
         tool_call_id: None,
+        cache_breakpoint: false,
     }
 }
 
@@ -67,6 +68,7 @@ pub(crate) fn system_text(text: impl Into<String>) -> ProbeMessage {
         content: ProbeContent::Text(text.into()),
         tool_calls: None,
         tool_call_id: None,
+        cache_breakpoint: false,
     }
 }
 
@@ -76,6 +78,7 @@ pub(crate) fn assistant_text(text: impl Into<String>) -> ProbeMessage {
         content: ProbeContent::Text(text.into()),
         tool_calls: None,
         tool_call_id: None,
+        cache_breakpoint: false,
     }
 }
 
@@ -88,6 +91,7 @@ pub(crate) fn assistant_tool_calls(
         content: ProbeContent::Text(text.into()),
         tool_calls: Some(tool_calls),
         tool_call_id: None,
+        cache_breakpoint: false,
     }
 }
 
@@ -100,6 +104,7 @@ pub(crate) fn tool_result(
         content: ProbeContent::Text(text.into()),
         tool_calls: None,
         tool_call_id: Some(tool_call_id.into()),
+        cache_breakpoint: false,
     }
 }
 
@@ -382,6 +387,7 @@ pub(crate) mod test_support {
             }],
             finish: ProbeFinish::ToolCalls,
             usage: None,
+            encode_loss: Vec::new(),
         }
     }
 
@@ -391,6 +397,7 @@ pub(crate) mod test_support {
             tool_calls: Vec::new(),
             finish: ProbeFinish::Stop,
             usage: None,
+            encode_loss: Vec::new(),
         }
     }
 
@@ -400,6 +407,7 @@ pub(crate) mod test_support {
             tool_calls: Vec::new(),
             finish: ProbeFinish::Length,
             usage: None,
+            encode_loss: Vec::new(),
         }
     }
 
@@ -409,6 +417,7 @@ pub(crate) mod test_support {
             tool_calls: calls,
             finish: ProbeFinish::ToolCalls,
             usage: None,
+            encode_loss: Vec::new(),
         }
     }
 
@@ -586,6 +595,7 @@ mod refuse_truncated_tests {
             tool_calls: Vec::new(),
             finish: ProbeFinish::Length,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let err = refuse_truncated_tool_call(&resp).expect_err("must refuse");
         assert!(
@@ -601,6 +611,7 @@ mod refuse_truncated_tests {
             tool_calls: Vec::new(),
             finish: ProbeFinish::Safety,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let err = refuse_truncated_tool_call(&resp).expect_err("safety is not a score");
         assert!(
@@ -616,6 +627,7 @@ mod refuse_truncated_tests {
             tool_calls: Vec::new(),
             finish: ProbeFinish::Safety,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let err = refuse_truncated_tool_call(&resp).expect_err("safety keeps the explanation");
         assert!(
@@ -645,6 +657,7 @@ mod refuse_truncated_tests {
             tool_calls: Vec::new(),
             finish: ProbeFinish::Malformed,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let err = refuse_truncated_tool_call(&resp).expect_err("malformed");
         assert!(
@@ -661,6 +674,7 @@ mod refuse_truncated_tests {
                 tool_calls: Vec::new(),
                 finish: crate::finish_from_reason(token),
                 usage: None,
+                encode_loss: Vec::new(),
             };
             let err = refuse_truncated_tool_call(&resp).expect_err(token);
             let (row, cacheable) = crate::resolve_probe(Err(err), "tool_calling").expect(token);

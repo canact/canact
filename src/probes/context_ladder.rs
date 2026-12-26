@@ -158,6 +158,7 @@ fn build_rung_request(model: &str, rung: u32) -> ProbeRequest {
             model: model.to_string(),
             temperature: Some(0.0),
             max_tokens: Some(256),
+            cache: None,
         };
         if estimate_request_tokens(&request) >= rung {
             return request;
@@ -408,6 +409,7 @@ mod tests {
                     tool_calls: Vec::new(),
                     finish: ProbeFinish::Safety,
                     usage: None,
+                    encode_loss: Vec::new(),
                 })
             } else {
                 let fail = self
@@ -427,6 +429,7 @@ mod tests {
                         ProbeFinish::Stop
                     },
                     usage: None,
+                    encode_loss: Vec::new(),
                 })
             };
             async move { result }

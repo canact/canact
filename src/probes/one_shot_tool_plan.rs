@@ -95,6 +95,7 @@ pub async fn probe_one_shot_tool_plan<C: ProbeClient>(llm: &C) -> Result<ProbeRe
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(512),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;
