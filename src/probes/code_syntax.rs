@@ -3140,27 +3140,6 @@ return merge_sorted([1, 3], [2, 4])
     }
 
     #[tokio::test]
-    async fn code_syntax_augmented_assignment_is_incomplete() {
-        for body in ["a += b", "out *= 2", "a //= b"] {
-            let code = format!("def merge_sorted(a, b):\n    {body}\n");
-            let result = probe_code_syntax(&MockLlm {
-                response: text_response(&code),
-            })
-            .await
-            .unwrap();
-            assert_eq!(
-                result.score, 0.5,
-                "an augmented assignment is a statement with no return: {body:?} {result:?}"
-            );
-            assert_eq!(result.level, CapabilityLevel::Medium, "{body:?}");
-            assert_eq!(
-                result.details, "Function present but incomplete: return=false, ellipsis=false",
-                "{body:?} {result:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn code_syntax_augmented_assignment_then_return_is_strong() {
         let code = "def merge_sorted(a, b):\n    a += b\n    return a\n";
         let result = probe_code_syntax(&MockLlm {
@@ -3173,64 +3152,6 @@ return merge_sorted([1, 3], [2, 4])
             "a return after an augmented assignment stays Strong: {result:?}"
         );
         assert_eq!(result.level, CapabilityLevel::Strong);
-    }
-
-    #[tokio::test]
-    async fn code_syntax_method_call_and_attribute_assign_are_incomplete() {
-        for body in [
-            "a.extend(b)",
-            "a.b.extend(c)",
-            "a .extend(b)",
-            "a.items + b",
-            "a[0] + b",
-            "a.extend(b) # in place",
-            "a.items = b",
-            "a.items = \"b # c\"",
-            "a[\"items\"] = b",
-            "a[0] = b",
-            "a[0:1] = b",
-            "a.items += b",
-            "a[0] += 1",
-            "a[i].append(b)",
-            "(a.items) = b",
-            "a.x, b[0] = b, a",
-            "a.items = b.items = []",
-        ] {
-            let code = format!("def merge_sorted(a, b):\n    {body}\n");
-            let result = probe_code_syntax(&MockLlm {
-                response: text_response(&code),
-            })
-            .await
-            .unwrap();
-            assert_eq!(
-                result.score, 0.5,
-                "a method call or attribute assignment is a body: {body:?} {result:?}"
-            );
-            assert_eq!(result.level, CapabilityLevel::Medium, "{body:?}");
-            assert_eq!(
-                result.details, "Function present but incomplete: return=false, ellipsis=false",
-                "{body:?} {result:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn code_syntax_wrapped_method_call_is_incomplete() {
-        let code = "def merge_sorted(a, b):\n    a.extend(\n        b\n    )\n";
-        let result = probe_code_syntax(&MockLlm {
-            response: text_response(code),
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            result.score, 0.5,
-            "a wrapped method call is still a function: {result:?}"
-        );
-        assert_eq!(result.level, CapabilityLevel::Medium);
-        assert_eq!(
-            result.details, "Function present but incomplete: return=false, ellipsis=false",
-            "{result:?}"
-        );
     }
 
     #[tokio::test]
@@ -3278,69 +3199,6 @@ return merge_sorted([1, 3], [2, 4])
             assert_eq!(
                 result.details, "No recognizable function definition in response",
                 "{body:?} {result:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn code_syntax_remaining_statements_are_incomplete() {
-        for code in [
-            "def merge_sorted(a, b):\n    raise ValueError(\"no\")\n",
-            "def merge_sorted(a, b):\n    yield a\n",
-            "def merge_sorted(a, b):\n    yield from a\n",
-            "def merge_sorted(a, b):\n    assert a\n",
-            "def merge_sorted(a, b):\n    del a\n",
-            "def merge_sorted(a, b):\n    global a\n",
-            "def merge_sorted(a, b):\n    while a:\n        break\n",
-            "def merge_sorted(a, b):\n    (a := a + b)\n",
-            "def merge_sorted(a, b):\n    continue\n",
-            "def merge_sorted(a, b):\n    nonlocal a\n",
-            "def merge_sorted(a, b):\n    import json\n",
-            "def merge_sorted(a, b):\n    from json import dumps\n",
-            "def merge_sorted(a, b):\n    break\n",
-            "def merge_sorted(a, b):\n    x: int = 1\n",
-            "def merge_sorted(a, b):\n    (lambda x: x)(a)\n",
-            "async def merge_sorted(a, b):\n    await a\n",
-        ] {
-            let result = probe_code_syntax(&MockLlm {
-                response: text_response(code),
-            })
-            .await
-            .unwrap();
-            assert_eq!(
-                result.score, 0.5,
-                "a real statement with no return is incomplete: {code:?} {result:?}"
-            );
-            assert_eq!(result.level, CapabilityLevel::Medium, "{code:?}");
-            assert_eq!(
-                result.details, "Function present but incomplete: return=false, ellipsis=false",
-                "{code:?} {result:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn code_syntax_pass_suite_with_balanced_delimiters_is_incomplete() {
-        for code in [
-            "def merge_sorted(a, b):\n    for x in a:\n        pass\n",
-            "def merge_sorted(a, b):\n    with a:\n        pass\n",
-            "def merge_sorted(a, b):\n    try:\n        pass\n",
-            "def merge_sorted(a, b):\n    class Box:\n        pass\n",
-            "def merge_sorted(a, b):\n    pass\n",
-        ] {
-            let result = probe_code_syntax(&MockLlm {
-                response: text_response(code),
-            })
-            .await
-            .unwrap();
-            assert_eq!(
-                result.score, 0.5,
-                "pass with balanced delimiters is incomplete: {code:?} {result:?}"
-            );
-            assert_eq!(result.level, CapabilityLevel::Medium, "{code:?}");
-            assert_eq!(
-                result.details, "Function present but incomplete: return=false, ellipsis=false",
-                "{code:?} {result:?}"
             );
         }
     }
@@ -4484,6 +4342,145 @@ def merge_sorted(a, b):
                 "ellipsis in a slice, signature, or string must stay Strong: {code:?} {result:?}"
             );
             assert_eq!(result.level, CapabilityLevel::Strong, "{code:?}");
+        }
+    }
+
+    struct StatementForm {
+        source: &'static str,
+        score: f32,
+        level: CapabilityLevel,
+        details: &'static str,
+    }
+
+    const INCOMPLETE: &str = "Function present but incomplete: return=false, ellipsis=false";
+    const ELLIPSIS: &str = "Function present but incomplete: return=false, ellipsis=true";
+    const STRONG: &str = "Valid function with correct signature, return, and balanced delimiters";
+    const NO_FUNCTION: &str = "No recognizable function definition in response";
+
+    const fn row(source: &'static str) -> StatementForm {
+        StatementForm {
+            source,
+            score: 0.5,
+            level: CapabilityLevel::Medium,
+            details: INCOMPLETE,
+        }
+    }
+
+    const fn row_ellipsis(source: &'static str) -> StatementForm {
+        StatementForm {
+            source,
+            score: 0.5,
+            level: CapabilityLevel::Medium,
+            details: ELLIPSIS,
+        }
+    }
+
+    const fn row_strong(source: &'static str) -> StatementForm {
+        StatementForm {
+            source,
+            score: 1.0,
+            level: CapabilityLevel::Strong,
+            details: STRONG,
+        }
+    }
+
+    const fn row_weak(source: &'static str) -> StatementForm {
+        StatementForm {
+            source,
+            score: 0.0,
+            level: CapabilityLevel::Weak,
+            details: NO_FUNCTION,
+        }
+    }
+
+    // score, level, details are 0.5 / Medium / INCOMPLETE unless noted.
+    const STATEMENT_FORMS: &[StatementForm] = &[
+        // #422. looks_like_keyword_statement / paren statement.
+        row("def merge_sorted(a, b):\n    raise ValueError(\"no\")\n"),
+        row("def merge_sorted(a, b):\n    yield a\n"),
+        row("def merge_sorted(a, b):\n    yield from a\n"),
+        row("def merge_sorted(a, b):\n    assert a\n"),
+        row("def merge_sorted(a, b):\n    del a\n"),
+        row("def merge_sorted(a, b):\n    global a\n"),
+        row("def merge_sorted(a, b):\n    while a:\n        break\n"),
+        row("def merge_sorted(a, b):\n    (a := a + b)\n"),
+        // #425.
+        row("def merge_sorted(a, b):\n    continue\n"),
+        row("def merge_sorted(a, b):\n    nonlocal a\n"),
+        row("def merge_sorted(a, b):\n    import json\n"),
+        row("def merge_sorted(a, b):\n    from json import dumps\n"),
+        row("def merge_sorted(a, b):\n    break\n"),
+        row("def merge_sorted(a, b):\n    x: int = 1\n"),
+        row("def merge_sorted(a, b):\n    (lambda x: x)(a)\n"),
+        row("async def merge_sorted(a, b):\n    await a\n"),
+        row("def merge_sorted(a, b):\n    for x in a:\n        pass\n"),
+        row("def merge_sorted(a, b):\n    with a:\n        pass\n"),
+        row("def merge_sorted(a, b):\n    try:\n        pass\n"),
+        row("def merge_sorted(a, b):\n    class Box:\n        pass\n"),
+        row("def merge_sorted(a, b):\n    pass\n"),
+        // #429. looks_like_trailer_statement.
+        row("def merge_sorted(a, b):\n    a.extend(b)\n"),
+        row("def merge_sorted(a, b):\n    a.b.extend(c)\n"),
+        row("def merge_sorted(a, b):\n    a .extend(b)\n"),
+        row("def merge_sorted(a, b):\n    a.items + b\n"),
+        row("def merge_sorted(a, b):\n    a[0] + b\n"),
+        row("def merge_sorted(a, b):\n    a.extend(b) # in place\n"),
+        row("def merge_sorted(a, b):\n    a.items = b\n"),
+        row("def merge_sorted(a, b):\n    a.items = \"b # c\"\n"),
+        row("def merge_sorted(a, b):\n    a[\"items\"] = b\n"),
+        row("def merge_sorted(a, b):\n    a[0] = b\n"),
+        row("def merge_sorted(a, b):\n    a[0:1] = b\n"),
+        row("def merge_sorted(a, b):\n    a.items += b\n"),
+        row("def merge_sorted(a, b):\n    a[0] += 1\n"),
+        row("def merge_sorted(a, b):\n    a[i].append(b)\n"),
+        row("def merge_sorted(a, b):\n    (a.items) = b\n"),
+        row("def merge_sorted(a, b):\n    a.x, b[0] = b, a\n"),
+        row("def merge_sorted(a, b):\n    a.items = b.items = []\n"),
+        row("def merge_sorted(a, b):\n    a.extend(\n        b\n    )\n"),
+        // Augmented assignment. starts_augassign. Already Medium.
+        row("def merge_sorted(a, b):\n    a += b\n"),
+        row("def merge_sorted(a, b):\n    out *= 2\n"),
+        row("def merge_sorted(a, b):\n    a //= b\n"),
+        // Assignment. The '=' arm. Already Medium.
+        row("def merge_sorted(a, b):\n    result = a + b\n"),
+        // Bare call. The '(' arm. Not the stand-in for result.sort().
+        row("def merge_sorted(a, b):\n    sorted(a + b)\n"),
+        // Method call. The '.' arm, same contract as a.extend(b).
+        row("def merge_sorted(a, b):\n    result.sort()\n"),
+        // Ellipsis stub. has_stub_ellipsis is true, so the detail string differs.
+        row_ellipsis("def merge_sorted(a, b):\n    ...\n"),
+        // Finished return. Strong.
+        row_strong("def merge_sorted(a, b):\n    return a + b\n"),
+        // Header-only. Not a keyword arm. Else branch is no function.
+        row_weak("def merge_sorted(a, b):\n    with a:\n"),
+        row_weak("def merge_sorted(a, b):\n    try:\n"),
+        row_weak("def merge_sorted(a, b):\n    class Box:\n"),
+    ];
+
+    #[tokio::test]
+    async fn statement_forms_lock_probe_code_syntax() {
+        for form in STATEMENT_FORMS {
+            let source = form.source;
+            let result = probe_code_syntax(&MockLlm {
+                response: text_response(source),
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                result.score, form.score,
+                "source {source:?} expected score {} got {result:?}",
+                form.score
+            );
+            assert_eq!(
+                result.level, form.level,
+                "source {source:?} expected {:?} got {result:?}",
+                form.level
+            );
+            assert_eq!(
+                result.details, form.details,
+                "source {source:?} expected {:?} got {result:?}",
+                form.details
+            );
         }
     }
 }

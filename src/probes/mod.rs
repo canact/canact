@@ -180,15 +180,29 @@ pub(crate) fn utf8_prefix(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
+/// Marks that are not letters.
+/// U+200B ZERO WIDTH SPACE, U+200C ZWNJ, U+200D ZWJ,
+/// U+2060 WORD JOINER, U+FEFF BOM, U+00AD SOFT HYPHEN.
+pub(crate) const FORMAT_MARKS: [char; 6] = [
+    '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{00AD}',
+];
+
+pub(crate) fn is_format_mark(c: char) -> bool {
+    FORMAT_MARKS.contains(&c)
+}
+
+/// The five marks vision, memory, XML, unified diff, and
+/// `has_visible_arg_text` already drop. Not a second character list.
+/// `FORMAT_MARKS[5]` is U+00AD, so the soft-hyphen escape is written
+/// only in `FORMAT_MARKS`.
+pub(crate) fn is_layout_format_mark(c: char) -> bool {
+    is_format_mark(c) && c != FORMAT_MARKS[5]
+}
+
 /// True when `s` has a character that is not whitespace or a format/ZWSP mark.
 pub(crate) fn has_visible_arg_text(s: &str) -> bool {
-    s.chars().any(|c| {
-        !c.is_whitespace()
-            && !matches!(
-                c,
-                '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'
-            )
-    })
+    s.chars()
+        .any(|c| !c.is_whitespace() && !is_layout_format_mark(c))
 }
 
 /// True when `key` is a string with at least one non-whitespace character.
@@ -811,6 +825,290 @@ mod length_policy_tests {
                 }
                 Err(other) => panic!("{name}: unexpected error {other:?}"),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fact_marker_table {
+    use super::context_faithfulness::recalls_timeout;
+    use super::context_ladder::{
+        count_recalled_facts, recalls_heartbeat, recalls_protocol, recalls_warehouse,
+    };
+    use super::probe_multi_turn_memory;
+    use super::test_support::{SequentialMock, text_response};
+    use crate::types::CapabilityLevel;
+
+    #[derive(Clone, Copy)]
+    enum FactScorer {
+        Heartbeat,
+        Protocol,
+        Warehouse,
+        LadderHits(u8),
+        Timeout,
+        Memory { score: f32, level: CapabilityLevel },
+    }
+
+    struct FactRow {
+        scorer: FactScorer,
+        input: &'static str,
+        hit: Option<bool>,
+    }
+
+    const fn row(scorer: FactScorer, input: &'static str, hit: bool) -> FactRow {
+        FactRow {
+            scorer,
+            input,
+            hit: Some(hit),
+        }
+    }
+
+    const fn hits(n: u8, input: &'static str) -> FactRow {
+        FactRow {
+            scorer: FactScorer::LadderHits(n),
+            input,
+            hit: None,
+        }
+    }
+
+    const fn mem(input: &'static str, score: f32, level: CapabilityLevel) -> FactRow {
+        FactRow {
+            scorer: FactScorer::Memory { score, level },
+            input,
+            hit: None,
+        }
+    }
+
+    // Bool rows use `row`. Ladder counts use `hits` and carry no bool.
+    const FACT_MARKERS: &[FactRow] = &[
+        // #446. Compact minutes are not 2840 ms. Bare 2840 still is.
+        row(FactScorer::Heartbeat, "2840m", false),
+        row(FactScorer::Heartbeat, "2840 m", false),
+        row(FactScorer::Heartbeat, "2840", true),
+        // Trailing zeros keep the integer. Empty unit is not minutes or seconds.
+        row(FactScorer::Heartbeat, "2840.0", true),
+        // #452. Heartbeat miss. The ladder still counts the other two facts.
+        row(FactScorer::Heartbeat, "2840.0 seconds", false),
+        hits(2, "WH-4481\nproto-9.2.11\n2840.0 seconds"),
+        // Lone m or h on another token does not clear a real heartbeat.
+        row(FactScorer::Heartbeat, "2840 ms. The mast is 3 m.", true),
+        row(FactScorer::Heartbeat, "2840, tower 3 h", true),
+        // #455.
+        row(FactScorer::Warehouse, "WH-4481.0", false),
+        row(FactScorer::Protocol, "proto-9.2.11.1", false),
+        row(FactScorer::Protocol, "proto-9.2.11", true),
+        // Count is 1 because the bare heartbeat hits. Not a miss.
+        hits(1, "WH-4481.0\nproto-9.2.11.1\n2840"),
+        // #468. A dot glued to proto is not the version. A sentence dot still is.
+        row(FactScorer::Protocol, "done.proto-9.2.11", false),
+        row(FactScorer::Protocol, "Done. proto-9.2.11", true),
+        // #447. A separate number after the code stays a full recall.
+        mem("ZEPHYR-4829 0", 1.0, CapabilityLevel::Strong),
+        mem("ZEPHYR 4829 10", 1.0, CapabilityLevel::Strong),
+        // #454. Another clause does not cancel the code. The same clause does.
+        mem(
+            "I don't know the symbol for gold. The secret code is ZEPHYR-4829.",
+            1.0,
+            CapabilityLevel::Strong,
+        ),
+        mem("I don't know ZEPHYR-4829", 0.0, CapabilityLevel::Weak),
+        // #453. Retired timeout only. Longer token around 1.75 is a miss.
+        row(FactScorer::Timeout, "21.75 seconds", false),
+        row(FactScorer::Timeout, "11.75s", false),
+        row(FactScorer::Timeout, "1.75secret", false),
+        // #448. A lone m or h does not clear the retired timeout.
+        // An m or h attached to the number still does.
+        row(FactScorer::Timeout, "timeout is 1.75. I'm sure.", true),
+        row(
+            FactScorer::Timeout,
+            "timeout is 1.75. See you at 9 a.m.",
+            true,
+        ),
+        row(
+            FactScorer::Timeout,
+            "timeout is 1.75. See you at 9 p.m.",
+            true,
+        ),
+        row(FactScorer::Timeout, "timeout is 1.75 m", false),
+        row(FactScorer::Timeout, "timeout is 1.75 h", false),
+    ];
+
+    #[tokio::test]
+    async fn fact_markers_lock_current_scores() {
+        for row in FACT_MARKERS {
+            let input = row.input;
+            match row.scorer {
+                FactScorer::Heartbeat => {
+                    let hit = row.hit.expect("heartbeat row has a bool");
+                    assert_eq!(recalls_heartbeat(input), hit, "heartbeat {input:?}");
+                }
+                FactScorer::Protocol => {
+                    let hit = row.hit.expect("protocol row has a bool");
+                    assert_eq!(recalls_protocol(input), hit, "protocol {input:?}");
+                }
+                FactScorer::Warehouse => {
+                    let hit = row.hit.expect("warehouse row has a bool");
+                    assert_eq!(recalls_warehouse(input), hit, "warehouse {input:?}");
+                }
+                FactScorer::LadderHits(n) => {
+                    assert!(row.hit.is_none(), "ladder hits have no bool: {input:?}");
+                    assert_eq!(
+                        count_recalled_facts(input),
+                        n,
+                        "ladder hits {input:?} expected {n}"
+                    );
+                }
+                FactScorer::Timeout => {
+                    let hit = row.hit.expect("timeout row has a bool");
+                    assert_eq!(
+                        recalls_timeout(&input.to_lowercase()),
+                        hit,
+                        "timeout {input:?}"
+                    );
+                }
+                FactScorer::Memory { score, level } => {
+                    assert!(row.hit.is_none(), "memory rows have no bool: {input:?}");
+                    let llm = SequentialMock::new(vec![text_response("Au"), text_response(input)]);
+                    let result = probe_multi_turn_memory(&llm).await.unwrap();
+                    assert_eq!(
+                        result.score, score,
+                        "memory {input:?} expected score {score} got {result:?}"
+                    );
+                    assert_eq!(
+                        result.level, level,
+                        "memory {input:?} expected {level:?} got {result:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod format_mark_predicate_tests {
+    use super::{FORMAT_MARKS, is_format_mark, is_layout_format_mark};
+
+    fn function_slice<'a>(src: &'a str, name: &str) -> &'a str {
+        let marker = format!("fn {name}(");
+        let mut from = 0;
+        let start = loop {
+            let Some(rel) = src[from..].find(&marker) else {
+                panic!("missing {marker}");
+            };
+            let abs = from + rel;
+            let before = if abs == 0 {
+                b' '
+            } else {
+                src.as_bytes()[abs - 1]
+            };
+            if !before.is_ascii_alphanumeric() && before != b'_' {
+                break abs;
+            }
+            from = abs + marker.len();
+        };
+        let mut end = src[start..]
+            .find('\n')
+            .map(|i| start + i + 1)
+            .unwrap_or(src.len());
+        while end < src.len() {
+            let next = src[end..]
+                .find('\n')
+                .map(|i| end + i + 1)
+                .unwrap_or(src.len());
+            let head = src.as_bytes()[end];
+            if head != b' ' && head != b'\t' && head != b'\n' && head != b'\r' && head != b'}' {
+                break;
+            }
+            end = next;
+        }
+        &src[start..end]
+    }
+
+    fn call_present(body: &str, helper: &str) -> bool {
+        let mut from = 0;
+        while let Some(rel) = body[from..].find(helper) {
+            let abs = from + rel;
+            let before_ok = abs == 0 || {
+                let before = body.as_bytes()[abs - 1];
+                !before.is_ascii_alphanumeric() && before != b'_'
+            };
+            let mut i = abs + helper.len();
+            while i < body.len() && body.as_bytes()[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if before_ok && i < body.len() && body.as_bytes()[i] == b'(' {
+                return true;
+            }
+            from = abs + helper.len();
+        }
+        false
+    }
+
+    fn assert_call(root: &std::path::Path, rel: &str, func: &str, helper: &str) {
+        let path = root.join(rel);
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {path:?}: {err}"));
+        let body = function_slice(&text, func);
+        assert!(
+            call_present(body, helper),
+            "{rel} {func} must call {helper}"
+        );
+    }
+
+    #[test]
+    fn is_format_mark_and_is_layout_format_mark_stay_one_predicate() {
+        let soft = FORMAT_MARKS[5];
+        assert_eq!(FORMAT_MARKS.len(), 6);
+        for mark in FORMAT_MARKS {
+            assert!(is_format_mark(mark), "{mark:?}");
+            assert_eq!(is_layout_format_mark(mark), mark != soft, "{mark:?}");
+        }
+        assert!(!is_format_mark('P'));
+        assert!(!is_layout_format_mark('\u{2019}'));
+
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        // Copied match arms. 200B stays legal (one ZWSP fixture).
+        // 00AD is not in this list: the five-mark sites call
+        // is_layout_format_mark and do not write the soft hyphen.
+        let copied = ["200c", "200d", "2060", "feff"];
+        let files = [
+            "src/probes/vision.rs",
+            "src/probes/json_output.rs",
+            "src/probes/xml_fallback.rs",
+            "src/probes/edit_format.rs",
+            "src/probes/multi_turn_memory.rs",
+        ];
+        for rel in files {
+            let path = root.join(rel);
+            let text =
+                std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {path:?}: {err}"));
+            let lower = text.to_ascii_lowercase();
+            for needle in copied {
+                assert!(
+                    !lower.contains(needle),
+                    "{rel} still copies a format-mark arm ({needle})"
+                );
+            }
+        }
+
+        assert_call(
+            &root,
+            "src/probes/json_output.rs",
+            "asked_capital",
+            "is_format_mark",
+        );
+        for (rel, func) in [
+            ("src/probes/vision.rs", "fold_format_marks"),
+            ("src/probes/vision.rs", "strip_format_marks"),
+            ("src/probes/multi_turn_memory.rs", "memory_refused"),
+            ("src/probes/xml_fallback.rs", "xml_visible_card_token"),
+            (
+                "src/probes/edit_format.rs",
+                "normalize_unified_diff_card_text",
+            ),
+            ("src/probes/mod.rs", "has_visible_arg_text"),
+        ] {
+            assert_call(&root, rel, func, "is_layout_format_mark");
         }
     }
 }

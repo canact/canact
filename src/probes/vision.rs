@@ -164,10 +164,14 @@ pub async fn probe_vision<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeE
 
 fn fold_format_marks(s: &str) -> String {
     s.chars()
-        .map(|c| match c {
-            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' => ' ',
-            '\u{2019}' => '\'',
-            _ => c,
+        .map(|c| {
+            if super::is_layout_format_mark(c) {
+                ' '
+            } else if c == '\u{2019}' {
+                '\''
+            } else {
+                c
+            }
         })
         .collect::<String>()
         .split_whitespace()
@@ -177,12 +181,7 @@ fn fold_format_marks(s: &str) -> String {
 
 fn strip_format_marks(s: &str) -> String {
     s.chars()
-        .filter(|c| {
-            !matches!(
-                c,
-                '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'
-            )
-        })
+        .filter(|c| !super::is_layout_format_mark(*c))
         .map(|c| if c == '\u{2019}' { '\'' } else { c })
         .collect()
 }

@@ -843,9 +843,12 @@ fn normalize_unified_diff_card_text(text: &str) -> String {
     text.to_ascii_lowercase()
         .replace(['-', '_'], " ")
         .chars()
-        .map(|c| match c {
-            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' => ' ',
-            _ => c,
+        .map(|c| {
+            if super::is_layout_format_mark(c) {
+                ' '
+            } else {
+                c
+            }
         })
         .collect::<String>()
         .split_whitespace()

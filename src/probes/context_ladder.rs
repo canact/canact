@@ -166,7 +166,7 @@ fn build_rung_request(model: &str, rung: u32) -> ProbeRequest {
     }
 }
 
-fn count_recalled_facts(text: &str) -> u8 {
+pub(super) fn count_recalled_facts(text: &str) -> u8 {
     let lower = text.to_lowercase();
     u8::from(recalls_warehouse(&lower))
         + u8::from(recalls_protocol(&lower))
@@ -236,7 +236,7 @@ fn contains_bounded(hay: &str, needle: &str) -> bool {
     super::fact_number::contains_alnum_bounded(hay, needle)
 }
 
-fn recalls_warehouse(text: &str) -> bool {
+pub(super) fn recalls_warehouse(text: &str) -> bool {
     let lower = text.to_lowercase();
     contains_bounded(
         &fold_marker(&lower),
@@ -248,7 +248,7 @@ fn recalls_warehouse(text: &str) -> bool {
 /// A dot glued to the whole token (`done.proto-9.2.11`) is not the
 /// version needle. A letter or digit glued on (`doneproto-9.2.11`)
 /// is the same miss. `Done. proto-9.2.11` still counts.
-fn recalls_protocol(text: &str) -> bool {
+pub(super) fn recalls_protocol(text: &str) -> bool {
     let lower = text.to_lowercase();
     let proto = FACT_PROTOCOL.to_lowercase();
     let version = proto.trim_start_matches("proto-");
@@ -274,7 +274,7 @@ fn proto_token_glued_by_dot(hay: &str, version_at: usize) -> bool {
         || (prefix_at > 0 && hay.as_bytes()[prefix_at - 1].is_ascii_alphanumeric())
 }
 
-fn recalls_heartbeat(text: &str) -> bool {
+pub(super) fn recalls_heartbeat(text: &str) -> bool {
     let owned = text.to_lowercase();
     super::fact_number::recalls_planted_ms(&owned, FACT_HEARTBEAT, "2.84", "heartbeat")
 }

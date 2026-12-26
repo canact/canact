@@ -273,12 +273,7 @@ fn but_word_at(chars: &[char], j: usize) -> bool {
 fn memory_refused(text: &str) -> bool {
     let folded: String = text
         .chars()
-        .filter(|c| {
-            !matches!(
-                c,
-                '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'
-            )
-        })
+        .filter(|c| !super::is_layout_format_mark(*c))
         .map(|c| if c == '\u{2019}' { '\'' } else { c })
         .collect();
     let lower = folded.to_lowercase();
