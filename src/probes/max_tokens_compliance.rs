@@ -29,6 +29,7 @@ pub async fn probe_max_tokens_compliance<C: ProbeClient>(
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(40),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;

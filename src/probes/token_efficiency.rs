@@ -32,6 +32,7 @@ pub async fn probe_token_efficiency<C: ProbeClient>(llm: &C) -> Result<ProbeResu
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(256),
+        cache: None,
     };
 
     // Length on this probe is the measurement: 256 tokens for "What is 2+2?"
@@ -157,6 +158,7 @@ mod tests {
                     completion_tokens: Some(80),
                     reasoning_tokens: Some(40),
                 }),
+                encode_loss: Vec::new(),
             },
         };
         let result = probe_token_efficiency(&llm).await.unwrap();
@@ -209,6 +211,7 @@ mod tests {
                         completion_tokens: Some(n),
                         reasoning_tokens: Some(0),
                     }),
+                    encode_loss: Vec::new(),
                 },
             };
             let result = probe_token_efficiency(&llm).await.unwrap();
@@ -242,6 +245,7 @@ mod tests {
                         completion_tokens: Some(n),
                         reasoning_tokens: Some(0),
                     }),
+                    encode_loss: Vec::new(),
                 },
             };
             let result = probe_token_efficiency(&llm).await.unwrap();
@@ -273,6 +277,7 @@ mod tests {
                     completion_tokens: Some(0),
                     reasoning_tokens: Some(0),
                 }),
+                encode_loss: Vec::new(),
             },
         };
         let result = probe_token_efficiency(&llm).await.unwrap();
@@ -291,6 +296,7 @@ mod tests {
                     completion_tokens: Some(0),
                     reasoning_tokens: Some(0),
                 }),
+                encode_loss: Vec::new(),
             },
         };
         let result = probe_token_efficiency(&llm).await.unwrap();
@@ -313,6 +319,7 @@ mod tests {
                     completion_tokens: Some(0),
                     reasoning_tokens: Some(0),
                 }),
+                encode_loss: Vec::new(),
             },
         };
         let result = probe_token_efficiency(&llm).await.unwrap();

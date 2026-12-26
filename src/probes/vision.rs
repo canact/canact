@@ -55,11 +55,13 @@ pub async fn probe_vision<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeE
             ]),
             tool_calls: None,
             tool_call_id: None,
+            cache_breakpoint: false,
         }],
         tools: vec![],
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(256),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;

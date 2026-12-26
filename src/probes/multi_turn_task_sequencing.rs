@@ -133,6 +133,7 @@ pub async fn probe_multi_turn_task_sequencing<C: ProbeClient>(
             model: llm.model_id().to_string(),
             temperature: Some(0.0),
             max_tokens: Some(512),
+            cache: None,
         };
         let response = llm.chat(request).await?;
         refuse_truncated_tool_call(&response)?;

@@ -47,8 +47,8 @@ mod runner;
 #[cfg(feature = "runtime")]
 pub use client::{
     CatalogPriors, MockLlm, ProbeClient, ProbeContent, ProbeContentPart, ProbeFinish, ProbeMessage,
-    ProbeRequest, ProbeResponse, ProbeRole, ProbeStreamChunk, ProbeTool, ProbeToolCall, ProbeUsage,
-    finish_from_reason,
+    ProbePromptCache, ProbeRequest, ProbeResponse, ProbeRole, ProbeStreamChunk, ProbeTool,
+    ProbeToolCall, ProbeUsage, finish_from_reason,
 };
 #[cfg(feature = "runtime")]
 pub use runner::{

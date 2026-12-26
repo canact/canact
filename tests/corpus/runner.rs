@@ -53,6 +53,7 @@ fn tool_request() -> ProbeRequest {
         model: "m".to_owned(),
         temperature: None,
         max_tokens: None,
+        cache: None,
     }
 }
 
@@ -63,6 +64,7 @@ fn text_request() -> ProbeRequest {
         model: "m".to_owned(),
         temperature: None,
         max_tokens: None,
+        cache: None,
     }
 }
 
@@ -468,6 +470,7 @@ impl ProbeClient for TruncatedToolLlm {
             tool_calls: Vec::new(),
             finish: ProbeFinish::Length,
             usage: None,
+            encode_loss: Vec::new(),
         }))
     }
 
@@ -1138,6 +1141,7 @@ impl ProbeClient for ContextLadderLlm {
                 tool_calls: Vec::new(),
                 finish: ProbeFinish::Stop,
                 usage: None,
+                encode_loss: Vec::new(),
             });
             let result = match self.ladder {
                 LadderReply::Recall => recall,

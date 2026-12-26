@@ -47,6 +47,7 @@ Available tools:
         model: llm.model_id().to_string(),
         temperature: Some(0.0),
         max_tokens: Some(500),
+        cache: None,
     };
 
     let response = llm.chat(request).await?;
@@ -566,6 +567,7 @@ mod tests {
             tool_calls: Vec::new(),
             finish: crate::client::ProbeFinish::Length,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let err = probe_xml_tool_calling(&MockLlm { response })
             .await
@@ -591,6 +593,7 @@ mod tests {
             tool_calls: Vec::new(),
             finish: crate::client::ProbeFinish::Length,
             usage: None,
+            encode_loss: Vec::new(),
         };
         let err = probe_xml_tool_calling(&MockLlm { response })
             .await

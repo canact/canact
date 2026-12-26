@@ -43,6 +43,16 @@ pub struct ProbeMessage {
     pub tool_calls: Option<Vec<ProbeToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Explicit wiremux cache breakpoint on this message. Default off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cache_breakpoint: bool,
+}
+
+/// Opt-in cache for one probe. Absent means cache stays off.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProbePromptCache {
+    /// Messages short retention (`5m`). Does not enable a 1h TTL.
+    pub short_retention: bool,
 }
 
 /// Why the model stopped generating.
@@ -181,6 +191,11 @@ pub enum ProbeStreamChunk {
     /// call open must keep that call's argument deltas. Clearing every
     /// slot drops the rest of a parallel call.
     ToolCallEnd,
+    /// Encode loss from the request, before any provider token.
+    /// Scoring ignores this chunk.
+    EncodeLoss {
+        lines: Vec<String>,
+    },
     /// Terminal finish reason from the provider. Missing means Stop.
     Finished {
         finish: ProbeFinish,
@@ -211,6 +226,8 @@ pub struct ProbeRequest {
     pub model: String,
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
+    /// `None` leaves `IrCache` disabled and does not add a retention TTL.
+    pub cache: Option<ProbePromptCache>,
 }
 
 /// Token usage reported by the host client, when the wire includes it.
@@ -232,6 +249,9 @@ pub struct ProbeResponse {
     pub finish: ProbeFinish,
     /// Live usage from the provider. `None` when the wire omitted it.
     pub usage: Option<ProbeUsage>,
+    /// Encode loss lines. Empty when the wire kept every field.
+    /// A drop or degrade does not change [`ProbeFinish`].
+    pub encode_loss: Vec<String>,
 }
 
 impl ProbeResponse {
@@ -258,6 +278,7 @@ impl ProbeResponse {
             tool_calls: Vec::new(),
             finish,
             usage: None,
+            encode_loss: Vec::new(),
         }
     }
 
@@ -379,6 +400,7 @@ impl ProbeClient for MockLlm {
                 tool_calls: Vec::new(),
                 finish: ProbeFinish::Stop,
                 usage: None,
+                encode_loss: Vec::new(),
             }
         } else {
             ProbeResponse {
@@ -393,6 +415,7 @@ impl ProbeClient for MockLlm {
                 }],
                 finish: ProbeFinish::ToolCalls,
                 usage: None,
+                encode_loss: Vec::new(),
             }
         };
         async move {

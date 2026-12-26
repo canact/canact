@@ -10,8 +10,8 @@ use std::cell::{Cell, RefCell};
 use futures::Stream;
 use futures::StreamExt;
 use serde_json::Value;
-use wiremux::ir::{IrItem, IrPart, IrRequest, IrSampling, IrStreamEvent, IrTool};
-use wiremux::{ClientError, ListedModel as WireListed, TransientKind, WireClient};
+use wiremux::ir::{IrCache, IrItem, IrPart, IrRequest, IrSampling, IrStreamEvent, IrTool};
+use wiremux::{ClientError, ListedModel as WireListed, LossReport, TransientKind, WireClient};
 use wiremux_auth::{AnyTokenProvider, LoadOptions, StaticToken, parse_profile_str};
 
 use crate::catalog::ListedModel;
@@ -92,12 +92,14 @@ impl ProbeClient for OpenAiCompatClient {
     ) -> impl std::future::Future<Output = Result<ProbeResponse, ProbeError>> + Send {
         let this = self.clone();
         async move {
-            let (events, _loss) = this
+            let (events, loss) = this
                 .wire
                 .send(ir_request(&req))
                 .await
                 .map_err(map_client_error)?;
-            scored_completion(events)
+            let mut response = scored_completion(events)?;
+            response.encode_loss = loss_lines(&loss);
+            Ok(response)
         }
     }
 
@@ -105,14 +107,23 @@ impl ProbeClient for OpenAiCompatClient {
         &self,
         req: ProbeRequest,
     ) -> impl Stream<Item = Result<ProbeStreamChunk, ProbeError>> + Send {
-        self.wire
-            .stream(ir_request(&req))
-            .filter_map(|item| async move {
-                match item {
-                    Ok(event) => map_stream_event(event).transpose(),
-                    Err(err) => Some(Err(map_client_error(err))),
-                }
-            })
+        match self.wire.stream_with_loss(ir_request(&req)) {
+            Err(err) => {
+                let err = map_client_error(err);
+                futures::stream::once(async move { Err(err) }).boxed()
+            }
+            Ok((loss, events)) => {
+                let head = encode_loss_chunk(&loss).into_iter().map(Ok);
+                futures::stream::iter(head)
+                    .chain(events.filter_map(|item| async move {
+                        match item {
+                            Ok(event) => map_stream_event(event).transpose(),
+                            Err(err) => Some(Err(map_client_error(err))),
+                        }
+                    }))
+                    .boxed()
+            }
+        }
     }
 
     fn model_id(&self) -> &str {
@@ -383,14 +394,15 @@ fn from_wire_listed(model: WireListed) -> ListedModel {
 fn ir_request(req: &ProbeRequest) -> IrRequest {
     let mut items = Vec::new();
     for msg in &req.messages {
+        let mark = msg.cache_breakpoint;
         match msg.role {
             ProbeRole::System => items.push(IrItem::System {
                 text: content_text(&msg.content),
-                prompt_cache_breakpoint: None,
+                prompt_cache_breakpoint: cache_mode(mark),
                 content_parts: Vec::new(),
             }),
             ProbeRole::User => items.push(IrItem::User {
-                parts: content_parts(&msg.content),
+                parts: marked_parts(&msg.content, mark),
             }),
             ProbeRole::Assistant => {
                 if let Some(calls) = &msg.tool_calls {
@@ -404,30 +416,57 @@ fn ir_request(req: &ProbeRequest) -> IrRequest {
                         });
                     }
                 }
-                let parts = content_parts(&msg.content);
+                let parts = marked_parts(&msg.content, mark);
                 if !parts.is_empty() {
                     items.push(IrItem::Assistant { parts, phase: None });
                 }
             }
             ProbeRole::Tool => {
-                // Text stays on `output`. Images stay on `parts` so a
-                // Messages tool_result does not repeat the text.
-                let parts = content_parts(&msg.content)
-                    .into_iter()
-                    .filter(|part| !matches!(part, IrPart::Text(_)))
-                    .collect();
-                items.push(IrItem::FunctionOutput {
-                    call_id: msg.tool_call_id.clone().unwrap_or_default(),
-                    output: content_text(&msg.content),
-                    parts,
-                    is_error: false,
-                });
+                // Unmarked text stays on `output` so a Messages tool_result
+                // does not repeat it. A breakpoint wraps that text as a part
+                // and clears `output`.
+                let call_id = msg.tool_call_id.clone().unwrap_or_default();
+                if mark {
+                    let parts = marked_parts(&msg.content, true);
+                    let output = if parts
+                        .iter()
+                        .any(|part| matches!(part, IrPart::PromptCacheBreakpoint { .. }))
+                    {
+                        String::new()
+                    } else {
+                        content_text(&msg.content)
+                    };
+                    items.push(IrItem::FunctionOutput {
+                        call_id,
+                        output,
+                        parts,
+                        is_error: false,
+                    });
+                } else {
+                    let parts = content_parts(&msg.content)
+                        .into_iter()
+                        .filter(|part| !matches!(part, IrPart::Text(_)))
+                        .collect();
+                    items.push(IrItem::FunctionOutput {
+                        call_id,
+                        output: content_text(&msg.content),
+                        parts,
+                        is_error: false,
+                    });
+                }
             }
         }
     }
     let mut sampling = IrSampling::default();
     sampling.temperature = req.temperature;
     sampling.max_tokens = req.max_tokens;
+    if req
+        .cache
+        .as_ref()
+        .is_some_and(|cache| cache.short_retention)
+    {
+        sampling.cache = IrCache::enabled().with_retention("5m");
+    }
     IrRequest::new(req.model.clone(), items)
         .with_tools(
             req.tools
@@ -442,6 +481,44 @@ fn ir_request(req: &ProbeRequest) -> IrRequest {
                 .collect(),
         )
         .with_sampling(sampling)
+}
+
+fn cache_mode(mark: bool) -> Option<String> {
+    mark.then(|| "explicit".to_owned())
+}
+
+fn marked_parts(content: &ProbeContent, mark: bool) -> Vec<IrPart> {
+    content_parts(content)
+        .into_iter()
+        .map(|part| {
+            if mark && matches!(part, IrPart::Text(_)) {
+                IrPart::PromptCacheBreakpoint {
+                    mode: "explicit".into(),
+                    inner: Box::new(part),
+                }
+            } else {
+                part
+            }
+        })
+        .collect()
+}
+
+/// Drop and degrade lines. Preserve lines stay off the probe.
+fn loss_lines(report: &LossReport) -> Vec<String> {
+    let lines: Vec<String> = report.lossy().iter().map(ToString::to_string).collect();
+    for line in &lines {
+        eprintln!("encode loss: {line}");
+    }
+    lines
+}
+
+fn encode_loss_chunk(report: &LossReport) -> Option<ProbeStreamChunk> {
+    let lines = loss_lines(report);
+    if lines.is_empty() {
+        None
+    } else {
+        Some(ProbeStreamChunk::EncodeLoss { lines })
+    }
 }
 
 fn content_text(content: &ProbeContent) -> String {
@@ -570,6 +647,7 @@ fn fold_events(events: Vec<IrStreamEvent>) -> ProbeResponse {
         tool_calls,
         finish,
         usage,
+        encode_loss: Vec::new(),
     }
 }
 
@@ -805,6 +883,7 @@ mod tests {
     use crate::CapabilityLevel;
     use crate::catalog::advertised_context_for_model;
     use crate::client::ProbeMessage;
+    use crate::client::ProbePromptCache;
     use crate::client::ProbeTool;
     use crate::runner::resolve_probe;
     use std::io::{Read, Write};
@@ -812,6 +891,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
+    use wiremux::{Wire, encode};
 
     const SECRET: &str = "sk-test-secret";
 
@@ -835,6 +915,7 @@ mod tests {
             model: "m".into(),
             temperature: None,
             max_tokens: None,
+            cache: None,
         }
     }
 
@@ -1558,18 +1639,21 @@ mod tests {
                     content: ProbeContent::Text("be brief".into()),
                     tool_calls: None,
                     tool_call_id: None,
+                    cache_breakpoint: false,
                 },
                 ProbeMessage {
                     role: ProbeRole::Assistant,
                     content: ProbeContent::Text("ok".into()),
                     tool_calls: None,
                     tool_call_id: None,
+                    cache_breakpoint: false,
                 },
             ],
             tools: Vec::new(),
             model: "m".into(),
             temperature: None,
             max_tokens: None,
+            cache: None,
         };
         let ir = ir_request(&req);
         assert!(matches!(
@@ -1598,6 +1682,7 @@ mod tests {
                 }]),
                 tool_calls: None,
                 tool_call_id: None,
+                cache_breakpoint: false,
             }],
             tools: vec![ProbeTool {
                 name: "read_file".into(),
@@ -1607,6 +1692,7 @@ mod tests {
             model: "m".into(),
             temperature: Some(0.2),
             max_tokens: Some(64),
+            cache: None,
         };
         let ir = ir_request(&req);
         assert_eq!(ir.model, "m");
@@ -1637,11 +1723,13 @@ mod tests {
                 ]),
                 tool_calls: None,
                 tool_call_id: Some("call_1".into()),
+                cache_breakpoint: false,
             }],
             tools: Vec::new(),
             model: "m".into(),
             temperature: None,
             max_tokens: None,
+            cache: None,
         };
         let ir = ir_request(&req);
         match ir.items.first() {
@@ -1662,6 +1750,215 @@ mod tests {
             }
             other => panic!("expected tool output, got {other:?}"),
         }
+    }
+
+    fn text_message(role: ProbeRole, text: &str, breakpoint: bool) -> ProbeMessage {
+        ProbeMessage {
+            role,
+            content: ProbeContent::Text(text.into()),
+            tool_calls: None,
+            tool_call_id: None,
+            cache_breakpoint: breakpoint,
+        }
+    }
+
+    #[test]
+    fn cache_breakpoint_wraps_user_assistant_and_tool_text() {
+        let req = ProbeRequest {
+            messages: vec![
+                text_message(ProbeRole::System, "stable", true),
+                text_message(ProbeRole::User, "question", true),
+                text_message(ProbeRole::Assistant, "answer", true),
+                ProbeMessage {
+                    role: ProbeRole::Tool,
+                    content: ProbeContent::Text("file body".into()),
+                    tool_calls: None,
+                    tool_call_id: Some("call_1".into()),
+                    cache_breakpoint: true,
+                },
+            ],
+            tools: Vec::new(),
+            model: "m".into(),
+            temperature: None,
+            max_tokens: None,
+            cache: Some(ProbePromptCache {
+                short_retention: true,
+            }),
+        };
+        let ir = ir_request(&req);
+        assert!(matches!(
+            &ir.items[0],
+            IrItem::System {
+                prompt_cache_breakpoint: Some(mode),
+                text,
+                ..
+            } if mode == "explicit" && text == "stable"
+        ));
+        assert!(matches!(
+            &ir.items[1],
+            IrItem::User { parts } if matches!(
+                parts.as_slice(),
+                [IrPart::PromptCacheBreakpoint { mode, inner }]
+                    if mode == "explicit" && matches!(inner.as_ref(), IrPart::Text(text) if text == "question")
+            )
+        ));
+        assert!(matches!(
+            &ir.items[2],
+            IrItem::Assistant { parts, phase: None } if matches!(
+                parts.as_slice(),
+                [IrPart::PromptCacheBreakpoint { mode, inner }]
+                    if mode == "explicit" && matches!(inner.as_ref(), IrPart::Text(text) if text == "answer")
+            )
+        ));
+        assert!(matches!(
+            &ir.items[3],
+            IrItem::FunctionOutput { output, parts, .. }
+                if output.is_empty() && matches!(
+                    parts.as_slice(),
+                    [IrPart::PromptCacheBreakpoint { mode, inner }]
+                        if mode == "explicit" && matches!(inner.as_ref(), IrPart::Text(text) if text == "file body")
+                )
+        ));
+        assert_eq!(ir.sampling.cache.retention.as_deref(), Some("5m"));
+        assert!(ir.sampling.cache.enabled);
+    }
+
+    #[test]
+    fn responses_user_breakpoint_keeps_later_system_out_of_instructions() {
+        use wiremux::parse_profile_str;
+
+        let req = ProbeRequest {
+            messages: vec![
+                text_message(ProbeRole::System, "stable", false),
+                text_message(ProbeRole::User, "question", true),
+                text_message(ProbeRole::System, "later-note", false),
+            ],
+            tools: Vec::new(),
+            model: "grok-4".into(),
+            temperature: None,
+            max_tokens: None,
+            cache: None,
+        };
+        let profile = parse_profile_str(
+            "schema_version = 1\nid = \"codex\"\nwire = \"responses\"\nbase_url = \"https://api.openai.com\"\nchat_path = \"/v1/responses\"\nauth_scheme = \"bearer\"\n",
+        )
+        .expect("responses profile");
+        let (bytes, report) = encode(Wire::Responses, &ir_request(&req), &profile).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(body["instructions"], "stable", "{body}");
+        let input = body["input"].as_array().expect("input");
+        assert_eq!(
+            input[0].pointer("/content/0/text").and_then(Value::as_str),
+            Some("question"),
+            "{body}"
+        );
+        assert_eq!(
+            input[0]
+                .pointer("/content/0/prompt_cache_breakpoint/mode")
+                .and_then(Value::as_str),
+            Some("explicit"),
+            "{body}"
+        );
+        assert_eq!(
+            input[1].pointer("/content/0/text").and_then(Value::as_str),
+            Some("later-note"),
+            "{body}"
+        );
+        let lines = loss_lines(&report);
+        assert!(
+            lines.iter().all(|line| !line.contains("later-note")),
+            "loss must not move the later note, got {lines:?}"
+        );
+    }
+
+    #[test]
+    fn messages_short_retention_marks_first_system_and_user_only() {
+        use wiremux::parse_profile_str;
+
+        let req = ProbeRequest {
+            messages: vec![
+                text_message(ProbeRole::System, "stable", false),
+                text_message(ProbeRole::User, "question", false),
+                text_message(ProbeRole::System, "later-note", false),
+            ],
+            tools: Vec::new(),
+            model: "claude".into(),
+            temperature: None,
+            max_tokens: None,
+            cache: Some(ProbePromptCache {
+                short_retention: true,
+            }),
+        };
+        let profile = parse_profile_str(
+            "schema_version = 1\nid = \"claude\"\nwire = \"messages\"\nbase_url = \"https://api.anthropic.com\"\nchat_path = \"/v1/messages\"\nauth_scheme = \"bearer\"\n",
+        )
+        .expect("messages profile");
+        let (bytes, _) = encode(Wire::Messages, &ir_request(&req), &profile).expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        let system = body["system"].as_array().expect("system");
+        assert_eq!(
+            system[0]
+                .pointer("/cache_control/type")
+                .and_then(Value::as_str),
+            Some("ephemeral"),
+            "{body}"
+        );
+        assert!(system[0].pointer("/cache_control/ttl").is_none(), "{body}");
+        assert!(
+            system
+                .get(1)
+                .and_then(|block| block.pointer("/cache_control"))
+                .is_none(),
+            "a later system block stays unmarked, got {body}"
+        );
+        let user = body["messages"]
+            .as_array()
+            .and_then(|messages| messages.iter().find(|message| message["role"] == "user"))
+            .expect("user");
+        assert_eq!(
+            user.pointer("/content/0/cache_control/type")
+                .and_then(Value::as_str),
+            Some("ephemeral"),
+            "{body}"
+        );
+        assert!(
+            user.pointer("/content/0/cache_control/ttl").is_none(),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn messages_breakpoint_drop_is_an_encode_loss_line() {
+        use wiremux::parse_profile_str;
+
+        let req = ProbeRequest {
+            messages: vec![text_message(ProbeRole::User, "prefix", true)],
+            tools: Vec::new(),
+            model: "claude".into(),
+            temperature: None,
+            max_tokens: None,
+            cache: None,
+        };
+        let profile = parse_profile_str(
+            "schema_version = 1\nid = \"claude\"\nwire = \"messages\"\nbase_url = \"https://api.anthropic.com\"\nchat_path = \"/v1/messages\"\nauth_scheme = \"bearer\"\n",
+        )
+        .expect("messages profile");
+        let (_bytes, report) = encode(Wire::Messages, &ir_request(&req), &profile).expect("encode");
+        let lines = loss_lines(&report);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("drop ") && line.contains("prompt cache breakpoint")),
+            "{lines:?}"
+        );
+        let mut response = scored_completion(Vec::new()).expect("empty events still score");
+        response.encode_loss = lines.clone();
+        assert_eq!(response.finish, ProbeFinish::Stop);
+        assert_eq!(response.encode_loss, lines);
+        assert!(matches!(
+            encode_loss_chunk(&report),
+            Some(ProbeStreamChunk::EncodeLoss { lines: chunk }) if chunk == lines
+        ));
     }
 
     #[test]
