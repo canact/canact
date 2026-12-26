@@ -1864,6 +1864,12 @@ mod tests {
             Some("later-note"),
             "{body}"
         );
+        assert!(
+            input[1]
+                .pointer("/content/0/prompt_cache_breakpoint")
+                .is_none(),
+            "a later system item must not gain a breakpoint, got {body}"
+        );
         let lines = loss_lines(&report);
         assert!(
             lines.iter().all(|line| !line.contains("later-note")),
@@ -1893,7 +1899,10 @@ mod tests {
             "schema_version = 1\nid = \"claude\"\nwire = \"messages\"\nbase_url = \"https://api.anthropic.com\"\nchat_path = \"/v1/messages\"\nauth_scheme = \"bearer\"\n",
         )
         .expect("messages profile");
-        let (bytes, _) = encode(Wire::Messages, &ir_request(&req), &profile).expect("encode");
+        let ir = ir_request(&req);
+        assert!(ir.sampling.cache.enabled);
+        assert_eq!(ir.sampling.cache.retention.as_deref(), Some("5m"));
+        let (bytes, report) = encode(Wire::Messages, &ir, &profile).expect("encode");
         let body: Value = serde_json::from_slice(&bytes).expect("json");
         let system = body["system"].as_array().expect("system");
         assert_eq!(
@@ -1911,6 +1920,14 @@ mod tests {
                 .is_none(),
             "a later system block stays unmarked, got {body}"
         );
+        assert_eq!(
+            system
+                .get(1)
+                .and_then(|block| block.get("text"))
+                .and_then(Value::as_str),
+            Some("later-note"),
+            "the later system block must exist and stay unmarked, got {body}"
+        );
         let user = body["messages"]
             .as_array()
             .and_then(|messages| messages.iter().find(|message| message["role"] == "user"))
@@ -1924,6 +1941,15 @@ mod tests {
         assert!(
             user.pointer("/content/0/cache_control/ttl").is_none(),
             "{body}"
+        );
+        let lines = loss_lines(&report);
+        assert_eq!(
+            lines,
+            vec![
+                "degrade items[2]: system message moved out of the turn list".to_string(),
+                "degrade sampling.max_tokens: messages requires max_tokens".to_string(),
+            ],
+            "later system move, then the unset max_tokens default, got {lines:?}"
         );
     }
 

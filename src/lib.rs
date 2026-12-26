@@ -70,9 +70,9 @@ pub use probes::{OVERSIZE_MAX_TOKENS, parse_max_output_cap, planned_context_rung
 mod catalog;
 #[cfg(feature = "runtime")]
 pub use catalog::{
-    ListedModel, advertised_context_for_model, advertised_context_from_model_object,
-    advertised_context_from_ollama_show, listed_models_from_body, vision_from_model_object,
-    vision_from_ollama_show,
+    ADVERTISED_CONTEXT_KEYS, ListedModel, advertised_context_for_model,
+    advertised_context_from_model_object, advertised_context_from_ollama_show,
+    listed_models_from_body, vision_from_model_object, vision_from_ollama_show,
 };
 
 #[cfg(all(feature = "runtime", feature = "openai"))]
@@ -116,6 +116,54 @@ mod tests {
     #[test]
     fn crate_name() {
         assert_eq!(env!("CARGO_PKG_NAME"), "canact");
+    }
+
+    #[test]
+    fn openai_adapter_keeps_encode_loss() {
+        let prod = include_str!("adapters/openai.rs")
+            .split("mod tests")
+            .next()
+            .expect("production");
+        let chat_at = prod.find("fn chat(").expect("fn chat");
+        let stream_at = prod[chat_at..]
+            .find("fn stream_chat(")
+            .expect("fn stream_chat");
+        let chat = &prod[chat_at..chat_at + stream_at];
+        let model_at = prod[chat_at + stream_at..]
+            .find("fn model_id(")
+            .expect("fn model_id");
+        let stream = &prod[chat_at + stream_at..chat_at + stream_at + model_at];
+
+        assert!(chat.contains("let (events, loss) ="), "{chat}");
+        assert!(chat.contains(".send(ir_request(&req))"), "{chat}");
+        assert!(
+            chat.contains("response.encode_loss = loss_lines(&loss)"),
+            "{chat}"
+        );
+        assert!(!binds_loss_ident(chat), "{chat}");
+
+        assert!(stream.contains("self.wire.stream_with_loss("), "{stream}");
+        assert!(stream.contains("encode_loss_chunk(&loss)"), "{stream}");
+        assert!(!stream.contains("self.wire.stream("), "{stream}");
+        assert!(!binds_loss_ident(stream), "{stream}");
+    }
+
+    // Alphanumeric is the only join, so `encode_loss` is not `_loss`.
+    fn binds_loss_ident(window: &str) -> bool {
+        let needle = "_loss";
+        let bytes = window.as_bytes();
+        let mut from = 0;
+        while let Some(rel) = window[from..].find(needle) {
+            let at = from + rel;
+            let before_ok = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
+            let after = at + needle.len();
+            let after_ok = bytes.get(after).is_none_or(|b| !b.is_ascii_alphanumeric());
+            if before_ok && after_ok {
+                return true;
+            }
+            from = at + 1;
+        }
+        false
     }
 
     #[cfg(feature = "cli")]
