@@ -79,8 +79,8 @@ pub use catalog::{
 mod adapters;
 #[cfg(all(feature = "runtime", feature = "openai"))]
 pub use adapters::openai::{
-    HostCatalogHints, OpenAiCompatClient, list_model_ids, list_models, lookup_advertised_context,
-    lookup_host_catalog, merge_advertised_context, merge_vision_catalog,
+    HostCatalogHints, OpenAiCompatClient, host_hints_from_listed, list_model_ids, list_models,
+    lookup_advertised_context, lookup_host_catalog, merge_advertised_context, merge_vision_catalog,
     resolve_advertised_context, resolve_host_catalog,
 };
 

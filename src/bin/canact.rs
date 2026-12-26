@@ -5,15 +5,16 @@ use std::process::ExitCode;
 
 use canact::{
     CacheListRow, CapabilityLevel, CapabilityProfile, CatalogPriors, FailOn, HostOverlay,
-    HostPolicyMeta, McpServerOptions, OpenAiCompatClient, PlumbingMatrix, ProbeCache, ProbeError,
-    ProbeRun, ProbeRunner, ProbeTool, SuiteTier, claude_code_access_token,
-    control_character_message, finalize_key_route, invalid_explicit_base_url,
-    is_bedrock_provider_label, is_groq_provider_label, list_model_ids, looks_cheap,
-    missing_cloud_key_message, missing_model_message, planned_context_rungs, planned_probe_names,
-    present_base_url, present_secret, probe_endpoint_without_key, probe_tools_digest,
-    redact_base_url, refuse_cloud_without_key, resolve_api_key_from, resolve_host_catalog,
-    run_mcp_stdio_with, shipped_profile_base_conflict, should_load_claude_code_login,
-    should_load_xai_oauth, with_route_error_label, xai_oauth_access_token,
+    HostPolicyMeta, ListedModel, McpServerOptions, OpenAiCompatClient, PlumbingMatrix, ProbeCache,
+    ProbeError, ProbeRun, ProbeRunner, ProbeTool, SuiteTier, claude_code_access_token,
+    control_character_message, finalize_key_route, host_hints_from_listed,
+    invalid_explicit_base_url, is_bedrock_provider_label, is_groq_provider_label, list_models,
+    looks_cheap, missing_cloud_key_message, missing_model_message, planned_context_rungs,
+    planned_probe_names, present_base_url, present_secret, probe_endpoint_without_key,
+    probe_tools_digest, redact_base_url, refuse_cloud_without_key, resolve_api_key_from,
+    resolve_host_catalog, run_mcp_stdio_with, shipped_profile_base_conflict,
+    should_load_claude_code_login, should_load_xai_oauth, with_route_error_label,
+    xai_oauth_access_token,
 };
 use clap::{Parser, Subcommand};
 
@@ -374,15 +375,22 @@ async fn run_probe(args: ProbeArgs) -> Result<(), u8> {
         eprintln!("{}", missing_cloud_key_message(&provider, &base_url));
         return Err(1);
     }
-    let model = resolve_model(&args, &base_url, api_key.as_deref()).await?;
-    let hints = resolve_host_catalog(
-        args.advertised_context,
-        vision_catalog_flag(&args),
-        &base_url,
-        api_key.as_deref(),
-        &model,
-    )
-    .await;
+    let (model, listed) = resolve_model(&args, &base_url, api_key.as_deref()).await?;
+    let hints = match listed.as_ref() {
+        Some(row) => {
+            host_hints_from_listed(args.advertised_context, vision_catalog_flag(&args), row)
+        }
+        None => {
+            resolve_host_catalog(
+                args.advertised_context,
+                vision_catalog_flag(&args),
+                &base_url,
+                api_key.as_deref(),
+                &model,
+            )
+            .await
+        }
+    };
     let advertised = hints.advertised_context_tokens;
     let vision = hints.supports_vision == Some(true);
     if !args.force
@@ -922,23 +930,26 @@ fn resolve_api_key(
     ))
 }
 
+/// Model id, plus the `/models` row when auto-pick fetched it.
 async fn resolve_model(
     args: &ProbeArgs,
     base_url: &str,
     api_key: Option<&str>,
-) -> Result<String, u8> {
+) -> Result<(String, Option<ListedModel>), u8> {
     if let Some(model) = trimmed_model_flag(args.model.as_deref())? {
-        return Ok(model.to_owned());
+        return Ok((model.to_owned(), None));
     }
-    match list_model_ids(base_url, api_key).await {
-        Ok(ids) if ids.len() == 1 => {
-            if let Some(msg) = control_character_message("--model", &ids[0]) {
+    match list_models(base_url, api_key).await {
+        Ok(models) if models.len() == 1 => {
+            let listed = models.into_iter().next().expect("one listed model");
+            if let Some(msg) = control_character_message("--model", &listed.id) {
                 eprintln!("error: {msg}");
                 return Err(1);
             }
-            Ok(ids[0].clone())
+            Ok((listed.id.clone(), Some(listed)))
         }
-        Ok(ids) => {
+        Ok(models) => {
+            let ids: Vec<String> = models.into_iter().map(|model| model.id).collect();
             eprintln!("{}", missing_model_message(&ids));
             Err(1)
         }
@@ -1725,5 +1736,127 @@ mod tests {
             "http://127.0.0.1:1234/v1",
             "--provider 127.0.0.1:1234 without --base-url must stay on loopback"
         );
+    }
+
+    fn probe_args_for_catalog() -> super::ProbeArgs {
+        super::ProbeArgs {
+            model: None,
+            provider: None,
+            base_url: None,
+            api_key: None,
+            no_login: false,
+            vision: false,
+            no_vision: false,
+            json: false,
+            dry_run: false,
+            verbose: false,
+            force: false,
+            suite: None,
+            cheap: false,
+            full: false,
+            fail_on: None,
+            cache: None,
+            advertised_context: None,
+            tools: None,
+        }
+    }
+
+    fn read_local_http(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            match stream.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                Err(_) => break,
+            }
+            if buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    fn is_models_get(line: &str) -> bool {
+        let mut parts = line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let path = parts.next().unwrap_or("");
+        let path = path.split('?').next().unwrap_or(path);
+        method.eq_ignore_ascii_case("GET") && path.ends_with("/models")
+    }
+
+    fn spawn_one_model_list(
+        body: Vec<u8>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_thread = std::sync::Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let req = read_local_http(&mut stream);
+                if let Ok(mut log) = seen_thread.lock() {
+                    log.push(req.lines().next().unwrap_or("").to_owned());
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        (format!("http://{addr}/v1"), seen)
+    }
+
+    #[tokio::test]
+    async fn resolve_model_auto_pick_lists_models_once() {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "data": [{
+                "id": "llama3.2:3b",
+                "context_length": 32_768
+            }]
+        }))
+        .expect("json");
+        let (base, seen) = spawn_one_model_list(body);
+        let args = probe_args_for_catalog();
+        let (model, listed) = super::resolve_model(&args, &base, None)
+            .await
+            .expect("single id");
+        let hints = match listed.as_ref() {
+            Some(row) => canact::host_hints_from_listed(
+                args.advertised_context,
+                super::vision_catalog_flag(&args),
+                row,
+            ),
+            None => {
+                canact::resolve_host_catalog(
+                    args.advertised_context,
+                    super::vision_catalog_flag(&args),
+                    &base,
+                    None,
+                    &model,
+                )
+                .await
+            }
+        };
+        let seen = seen.lock().expect("seen").clone();
+        let gets = seen.iter().filter(|line| is_models_get(line)).count();
+        assert_eq!(
+            gets, 1,
+            "auto-pick must GET /models once, got {gets}: {seen:?}"
+        );
+        assert_eq!(model, "llama3.2:3b");
+        assert_eq!(hints.advertised_context_tokens, Some(32_768));
+        let row = listed.expect("auto-pick keeps the /models row");
+        let flagged = canact::host_hints_from_listed(Some(4_096), Some(false), &row);
+        assert_eq!(flagged.advertised_context_tokens, Some(4_096));
+        assert_eq!(flagged.supports_vision, Some(false));
     }
 }
