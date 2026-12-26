@@ -3,6 +3,15 @@
 release-please writes version headings from conventional commit
 titles on `main`. Do not keep an Unreleased section.
 
+## [0.13.1](https://github.com/canact/canact/compare/v0.13.0...v0.13.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* keep probe encode loss and add an opt-in cache breakpoint ([#502](https://github.com/canact/canact/issues/502)) ([9be3b35](https://github.com/canact/canact/commit/9be3b3540cff28967e36b5125576056eac5e5c26))
+* read catalog windows and rows the runtime parsers drop ([#496](https://github.com/canact/canact/issues/496)) ([21a5938](https://github.com/canact/canact/commit/21a59386346f33cc1ac3a650a21e11fa1df3097e))
+* reuse the single-model catalog list ([#498](https://github.com/canact/canact/issues/498)) ([2e007a2](https://github.com/canact/canact/commit/2e007a2db6f5aa9b5b54e0262eba03afde0f1566))
+
 ## [0.13.0](https://github.com/canact/canact/compare/v0.12.14...v0.13.0) (2026-12-25)
 
 
