@@ -17,20 +17,28 @@ pub struct ListedModel {
     pub supports_vision: Option<bool>,
 }
 
+/// Key order for [`advertised_context_from_model_object`].
+///
+/// Earlier keys win. This slice is the only copy of the order.
+pub const ADVERTISED_CONTEXT_KEYS: &[&str] = &[
+    "max_model_len",
+    "context_length",
+    "n_ctx_train",
+    "max_context_length",
+    "max_input_tokens",
+    "context_window",
+    "inputTokenLimit",
+];
+
 /// Catalog window from a `/models` object.
 ///
-/// First positive `u32` wins, in order: `max_model_len`,
-/// `context_length`, `n_ctx_train`, `max_context_length`,
-/// `max_input_tokens`, `context_window`, `inputTokenLimit`.
+/// First positive `u32` in [`ADVERTISED_CONTEXT_KEYS`] wins.
 /// Zero and other non-positive values fall through.
 pub fn advertised_context_from_model_object(model: &Value) -> Option<u32> {
-    json_positive_u32(model.get("max_model_len"))
-        .or_else(|| json_positive_u32(model.get("context_length")))
-        .or_else(|| json_positive_u32(model.get("n_ctx_train")))
-        .or_else(|| json_positive_u32(model.get("max_context_length")))
-        .or_else(|| json_positive_u32(model.get("max_input_tokens")))
-        .or_else(|| json_positive_u32(model.get("context_window")))
-        .or_else(|| json_positive_u32(model.get("inputTokenLimit")))
+    ADVERTISED_CONTEXT_KEYS
+        .iter()
+        .copied()
+        .find_map(|key| json_positive_u32(model.get(key)))
 }
 
 /// `Some(true)` when `/models` lists image input. Never `Some(false)`.
@@ -317,6 +325,81 @@ mod tests {
         assert_eq!(listed[0].id, "Qwen/Qwen3-0.6B");
         assert_eq!(listed[0].advertised_context_tokens, Some(8192));
         assert_eq!(listed[0].supports_vision, None);
+    }
+
+    #[test]
+    fn advertised_context_key_order_is_the_walk_list() {
+        let expected: &[&str] = &[
+            "max_model_len",
+            "context_length",
+            "n_ctx_train",
+            "max_context_length",
+            "max_input_tokens",
+            "context_window",
+            "inputTokenLimit",
+        ];
+        assert_eq!(ADVERTISED_CONTEXT_KEYS, expected);
+
+        let mut fields = serde_json::Map::new();
+        for (i, key) in expected.iter().copied().enumerate() {
+            assert!(
+                fields
+                    .insert(key.to_owned(), serde_json::json!(i + 1))
+                    .is_none(),
+                "{key}"
+            );
+        }
+        assert!(
+            fields
+                .insert("n_ctx".to_owned(), serde_json::json!(99))
+                .is_none()
+        );
+        let mut model = serde_json::Value::Object(fields);
+        for (i, key) in expected.iter().copied().enumerate() {
+            assert_eq!(
+                advertised_context_from_model_object(&model),
+                Some((i + 1) as u32),
+                "{key}"
+            );
+            assert!(
+                model.as_object_mut().expect("object").remove(key).is_some(),
+                "{key}"
+            );
+        }
+        assert_eq!(advertised_context_from_model_object(&model), None);
+        assert_eq!(model["n_ctx"], serde_json::json!(99));
+
+        let prod = include_str!("catalog.rs")
+            .split("mod tests")
+            .next()
+            .expect("production");
+        let const_at = prod.find("const ADVERTISED_CONTEXT_KEYS").expect("const");
+        assert!(
+            !prod[..const_at].contains("max_model_len"),
+            "key names must not linger above the const"
+        );
+        let fn_at = prod
+            .find("fn advertised_context_from_model_object")
+            .expect("fn");
+        let body_end = prod[fn_at..]
+            .find("fn vision_from_model_object")
+            .expect("vision fn");
+        let body = &prod[fn_at..fn_at + body_end];
+        assert!(
+            body.contains("ADVERTISED_CONTEXT_KEYS"),
+            "walk must use the const, got {body}"
+        );
+        assert_eq!(body.matches("model.get(").count(), 1, "{body}");
+        let slice_end = prod[const_at..].find("];").expect("slice");
+        let slice = &prod[const_at..const_at + slice_end];
+        for key in expected {
+            let needle = format!("\"{key}\"");
+            assert_eq!(
+                slice.matches(needle.as_str()).count(),
+                1,
+                "{key} in {slice}"
+            );
+        }
     }
 
     #[test]
