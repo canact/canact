@@ -198,6 +198,21 @@ pub fn merge_vision_catalog(vision_flag: Option<bool>, catalog: Option<bool>) ->
     vision_flag.or(catalog)
 }
 
+/// Hints from a `/models` row already fetched. CLI flags win over the row.
+pub fn host_hints_from_listed(
+    advertised_flag: Option<u32>,
+    vision_flag: Option<bool>,
+    listed: &ListedModel,
+) -> HostCatalogHints {
+    HostCatalogHints {
+        advertised_context_tokens: merge_advertised_context(
+            advertised_flag,
+            Ok(listed.advertised_context_tokens),
+        ),
+        supports_vision: merge_vision_catalog(vision_flag, listed.supports_vision),
+    }
+}
+
 /// Resolve advertised context: flag, else catalog, else none.
 pub async fn resolve_advertised_context(
     advertised_flag: Option<u32>,
@@ -1399,6 +1414,27 @@ mod tests {
             merge_advertised_context(Some(8), Err(ProbeError::Auth("x".into()))),
             Some(8)
         );
+    }
+
+    #[test]
+    fn host_hints_from_listed_flags_win_and_none_keeps_row() {
+        let listed = ListedModel {
+            id: "llama3.2:3b".into(),
+            advertised_context_tokens: Some(32_768),
+            supports_vision: Some(true),
+        };
+        let both = host_hints_from_listed(Some(4_096), Some(false), &listed);
+        assert_eq!(both.advertised_context_tokens, Some(4_096));
+        assert_eq!(both.supports_vision, Some(false));
+        let context_only = host_hints_from_listed(Some(4_096), None, &listed);
+        assert_eq!(context_only.advertised_context_tokens, Some(4_096));
+        assert_eq!(context_only.supports_vision, Some(true));
+        let vision_only = host_hints_from_listed(None, Some(false), &listed);
+        assert_eq!(vision_only.advertised_context_tokens, Some(32_768));
+        assert_eq!(vision_only.supports_vision, Some(false));
+        let from_row = host_hints_from_listed(None, None, &listed);
+        assert_eq!(from_row.advertised_context_tokens, Some(32_768));
+        assert_eq!(from_row.supports_vision, Some(true));
     }
 
     #[tokio::test]
