@@ -223,13 +223,7 @@ fn xml_is_card_token_str(s: &str) -> bool {
 /// Fold fullwidth ASCII letters/digits so `ｖａｌｕｅ` matches `value`.
 fn xml_visible_card_token(s: &str) -> String {
     s.chars()
-        .filter(|c| {
-            !c.is_whitespace()
-                && !matches!(
-                    c,
-                    '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'
-                )
-        })
+        .filter(|c| !c.is_whitespace() && !super::is_layout_format_mark(*c))
         .map(fold_fullwidth_ascii)
         .collect()
 }

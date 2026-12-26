@@ -122,7 +122,7 @@ fn contains_bounded(text: &str, needle: &str) -> bool {
 /// Accepts `1750`, `1,750 ms`, `1.75s`, and `1.75 seconds` so a single
 /// phrasing miss does not drop the score. The fraction and its unit stay
 /// on that number.
-fn recalls_timeout(lower: &str) -> bool {
+pub(super) fn recalls_timeout(lower: &str) -> bool {
     super::fact_number::recalls_planted_ms(lower, "1750", "1.75", "timeout")
 }
 
