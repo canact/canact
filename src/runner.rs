@@ -996,11 +996,11 @@ mod probe_runner_loss_tests {
 
     use crate::client::{
         CatalogPriors, ProbeClient, ProbeContent, ProbeContentPart, ProbeFinish, ProbeRequest,
-        ProbeResponse, ProbeStreamChunk, ProbeTool, ProbeToolCall,
+        ProbeResponse, ProbeRole, ProbeStreamChunk, ProbeTool, ProbeToolCall,
     };
     use crate::error::ProbeError;
     use crate::types::{CapabilityProfile, DIMENSION_NAMES, SuiteTier};
-    use crate::{ProbePromptCache, ProbeRunner};
+    use crate::{MockLlm, ProbeCache, ProbePromptCache, ProbeRunner};
 
     use super::XML_INFERRED;
 
@@ -1555,5 +1555,155 @@ mod probe_runner_loss_tests {
             assert_eq!(rec.request.cache, Some(cache.clone()));
             assert!(rec.request.messages.iter().all(|msg| !msg.cache_breakpoint));
         }
+    }
+
+    /// Turn 3 of `probe_multi_turn_memory`. The distraction turn does not include it.
+    const MEMORY_RECALL_PROMPT: &str = "What was the secret code I asked you to remember earlier?";
+
+    struct ScoredLossClient;
+
+    fn request_user_text(req: &ProbeRequest) -> String {
+        let mut out = String::new();
+        for message in &req.messages {
+            if message.role != ProbeRole::User {
+                continue;
+            }
+            match &message.content {
+                ProbeContent::Text(text) => out.push_str(text),
+                ProbeContent::Parts(parts) => {
+                    for part in parts {
+                        if let ProbeContentPart::Text { text } = part {
+                            out.push_str(text);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    impl ProbeClient for ScoredLossClient {
+        fn chat(
+            &self,
+            req: ProbeRequest,
+        ) -> impl Future<Output = Result<ProbeResponse, ProbeError>> + Send {
+            let recall = request_user_text(&req).contains(MEMORY_RECALL_PROMPT);
+            async move {
+                if recall {
+                    Err(ProbeError::Transient("timed out".into()))
+                } else {
+                    Ok(ProbeResponse {
+                        text: "ok".to_string(),
+                        tool_calls: Vec::new(),
+                        finish: ProbeFinish::Stop,
+                        usage: None,
+                        encode_loss: vec!["dropped-chat-field".into()],
+                    })
+                }
+            }
+        }
+
+        fn stream_chat(
+            &self,
+            _req: ProbeRequest,
+        ) -> impl Stream<Item = Result<ProbeStreamChunk, ProbeError>> + Send {
+            futures::stream::iter([
+                Ok(ProbeStreamChunk::EncodeLoss {
+                    lines: vec!["dropped-stream-field".into()],
+                }),
+                Err(ProbeError::Transient("timed out".into())),
+            ])
+        }
+
+        fn model_id(&self) -> &str {
+            "m"
+        }
+
+        fn provider(&self) -> &str {
+            "ollama"
+        }
+    }
+
+    fn assert_persist_skips(result: Result<bool, ProbeError>, path: &std::path::Path) {
+        assert_eq!(result.expect("persist"), false);
+        assert!(!path.exists(), "{}", path.display());
+    }
+
+    async fn assert_runner_aborts(err: ProbeError, same: fn(&ProbeError) -> bool) {
+        let runner = ProbeRunner::new(MockLlm::new("m", "ollama").with_error(err));
+        let run_err = runner.run().await.expect_err("run aborts");
+        assert!(same(&run_err), "{run_err:?}");
+        let detailed_err = runner.run_detailed().await.expect_err("detailed aborts");
+        assert!(same(&detailed_err), "{detailed_err:?}");
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("profile.json");
+        assert_persist_skips(runner.persist(&mut ProbeCache::default(), &path), &path);
+    }
+
+    fn is_auth(err: &ProbeError) -> bool {
+        matches!(err, ProbeError::Auth(msg) if msg == "no")
+    }
+
+    fn is_not_found(err: &ProbeError) -> bool {
+        matches!(err, ProbeError::NotFound(msg) if msg == "missing")
+    }
+
+    fn is_unreachable(err: &ProbeError) -> bool {
+        super::is_unreachable_host(err)
+            && matches!(err, ProbeError::Unreachable(msg) if msg == "connection refused")
+    }
+
+    #[tokio::test]
+    async fn probe_runner_scored_error_drops_encode_loss() {
+        // Full skips diagnostics, so memory never reaches the scored-error arm.
+        let run = ProbeRunner::new(ScoredLossClient)
+            .suite(SuiteTier::All)
+            .run_detailed()
+            .await
+            .expect("scored");
+        assert!(run.profile.streaming_tool_calls.encode_loss.is_empty());
+        assert!(
+            run.profile
+                .streaming_tool_calls
+                .details
+                .starts_with("Probe failed:")
+        );
+        assert!(run.profile.multi_turn_memory.encode_loss.is_empty());
+        assert!(
+            run.profile
+                .multi_turn_memory
+                .details
+                .starts_with("Probe failed:")
+        );
+        assert!(!run.cacheable);
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("profile.json");
+        assert_persist_skips(run.persist(&mut ProbeCache::default(), &path), &path);
+    }
+
+    #[tokio::test]
+    async fn probe_runner_auth_not_found_and_unreachable_abort() {
+        assert_runner_aborts(ProbeError::Auth("no".into()), is_auth).await;
+        assert_runner_aborts(ProbeError::NotFound("missing".into()), is_not_found).await;
+        assert_runner_aborts(
+            ProbeError::Unreachable("connection refused".into()),
+            is_unreachable,
+        )
+        .await;
+
+        let runner = ProbeRunner::new(
+            MockLlm::new("m", "ollama").with_error(ProbeError::Transient("timed out".into())),
+        );
+        let run = runner.run_detailed().await.expect("scored transient");
+        assert!(!run.cacheable);
+        assert!(
+            run.profile
+                .tool_calling
+                .details
+                .starts_with("Probe failed:")
+        );
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("profile.json");
+        assert_persist_skips(run.persist(&mut ProbeCache::default(), &path), &path);
     }
 }
