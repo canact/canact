@@ -265,6 +265,8 @@ mod tests {
             max_score: 1.0,
             level: CapabilityLevel::Strong,
             details: "done".to_owned(),
+
+            encode_loss: Vec::new(),
         }
     }
 
@@ -292,6 +294,8 @@ mod tests {
             max_score: 1.0,
             level: CapabilityLevel::Medium,
             details: "Probe failed: transient error: please wait".to_owned(),
+
+            encode_loss: Vec::new(),
         }
     }
 
@@ -302,6 +306,8 @@ mod tests {
             max_score: 1.0,
             level: CapabilityLevel::Weak,
             details: "no tool call".to_owned(),
+
+            encode_loss: Vec::new(),
         }
     }
 

@@ -1,7 +1,7 @@
 //! Edit-format probes: SEARCH/REPLACE and unified diff.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeRequest};
+use crate::client::ProbeClient;
 use crate::types::{ProbeResult, classify};
 
 use super::{refuse_truncated_incomplete_text, system_text, user_text};
@@ -28,7 +28,15 @@ use super::{refuse_truncated_incomplete_text, system_text, user_text};
 /// - `0.7` - markers present and parseable but old_content has drift
 /// - `0.4` - markers present but block is not parseable
 /// - `0.0` - no SEARCH/REPLACE markers at all
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_search_replace<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
+    probe_search_replace_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_search_replace_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
     let system = "\
 When editing files, use SEARCH/REPLACE blocks. Each block identifies the \
 file, the exact lines to find, and their replacement:
@@ -58,14 +66,14 @@ fn greet(name: &str) -> String {
 Rename the function `greet` to `welcome` and change the greeting from \
 `Hello` to `Welcome`. Use the SEARCH/REPLACE format.";
 
-    let request = ProbeRequest {
-        messages: vec![system_text(system), user_text(user)],
-        tools: vec![],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(500),
-        cache: None,
-    };
+    let request = super::probe_request(
+        vec![system_text(system), user_text(user)],
+        vec![],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(500),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     let text = response.text;
@@ -141,6 +149,8 @@ Rename the function `greet` to `welcome` and change the greeting from \
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 
@@ -174,7 +184,15 @@ Rules:
 ///   string). Prose such as `still says Hello` does not count.
 /// - `0.5` - parseable diff whose paths or body do not match the rename, or plus and minus lines with a missing header or hunk marker
 /// - `0.0` - not a recognizable unified diff, or an echo of the format card
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_unified_diff<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
+    probe_unified_diff_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_unified_diff_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
     let system = UNIFIED_DIFF_SYSTEM;
 
     let user = "\
@@ -189,14 +207,14 @@ fn greet(name: &str) -> String {
 Rename the function `greet` to `welcome` and change the greeting from \
 `Hello` to `Welcome`. Output a unified diff.";
 
-    let request = ProbeRequest {
-        messages: vec![system_text(system), user_text(user)],
-        tools: vec![],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(500),
-        cache: None,
-    };
+    let request = super::probe_request(
+        vec![system_text(system), user_text(user)],
+        vec![],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(500),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     let text = response.text;
@@ -234,6 +252,8 @@ Rename the function `greet` to `welcome` and change the greeting from \
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 

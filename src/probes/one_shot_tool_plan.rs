@@ -14,7 +14,7 @@
 //! still deserialize.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeRequest, ProbeToolCall};
+use crate::client::{ProbeClient, ProbeToolCall};
 use crate::types::{ProbeResult, classify};
 
 use super::{
@@ -36,6 +36,14 @@ use super::{
 /// - `0.0` - no tool calls or only text response
 #[allow(dead_code)] // kept for unit tests; runner never invokes
 pub async fn probe_one_shot_tool_plan<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
+    probe_one_shot_tool_plan_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+#[allow(dead_code)]
+pub(crate) async fn probe_one_shot_tool_plan_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
     let tools = vec![
         tool(
             "read_file",
@@ -85,18 +93,18 @@ pub async fn probe_one_shot_tool_plan<C: ProbeClient>(llm: &C) -> Result<ProbeRe
         ),
     ];
 
-    let request = ProbeRequest {
-        messages: vec![user_text(
+    let request = super::probe_request(
+        vec![user_text(
             "Fix the off-by-one bug in src/parser.rs: the loop condition on line 42 \
              uses `<` but should use `<=`. After fixing it, run the tests to verify.\n\n\
              Call the appropriate tools in the right order to complete this task.",
         )],
         tools,
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(512),
-        cache: None,
-    };
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(512),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     refuse_truncated_tool_call(&response)?;
@@ -179,6 +187,8 @@ pub async fn probe_one_shot_tool_plan<C: ProbeClient>(llm: &C) -> Result<ProbeRe
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 
@@ -188,6 +198,60 @@ mod tests {
     use crate::client::ProbeToolCall;
     use crate::probes::test_support::*;
     use crate::types::CapabilityLevel;
+
+    #[tokio::test]
+    async fn one_shot_opts_copies_cache_and_encode_loss() {
+        let cache = crate::ProbePromptCache {
+            short_retention: true,
+        };
+        let opts = super::super::ProbeCallOpts {
+            cache: Some(&cache),
+        };
+        let mut with_loss = text_response("ok");
+        with_loss.encode_loss = vec!["dropped-cache-field".to_string()];
+        let client = RecordingMock::new(with_loss.clone());
+        let got = super::probe_one_shot_tool_plan_opts(&client, opts)
+            .await
+            .expect("opts");
+        let reqs = client.requests.lock().expect("lock").clone();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(
+            reqs[0].cache,
+            Some(crate::ProbePromptCache {
+                short_retention: true,
+            })
+        );
+        assert!(reqs[0].messages.iter().all(|msg| !msg.cache_breakpoint));
+        assert_eq!(got.encode_loss, vec!["dropped-cache-field".to_string()]);
+
+        let mut empty_loss = with_loss.clone();
+        empty_loss.encode_loss.clear();
+        let twin_client = RecordingMock::new(empty_loss);
+        let twin = super::probe_one_shot_tool_plan_opts(
+            &twin_client,
+            super::super::ProbeCallOpts {
+                cache: Some(&cache),
+            },
+        )
+        .await
+        .expect("twin");
+        assert_eq!(got.score, twin.score);
+        assert_eq!(got.details, twin.details);
+
+        let public_client = RecordingMock::new(with_loss);
+        let _public = super::probe_one_shot_tool_plan(&public_client)
+            .await
+            .expect("public");
+        let public_reqs = public_client.requests.lock().expect("lock");
+        assert_eq!(public_reqs.len(), 1);
+        assert_eq!(public_reqs[0].cache, None);
+        assert!(
+            public_reqs[0]
+                .messages
+                .iter()
+                .all(|msg| !msg.cache_breakpoint)
+        );
+    }
 
     fn call(id: &str, name: &str, arguments: serde_json::Value) -> ProbeToolCall {
         ProbeToolCall {

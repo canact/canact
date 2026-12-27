@@ -2944,6 +2944,25 @@ mod caller_tool_cache_tests {
     }
 
     #[test]
+    fn encode_loss_lines_do_not_change_the_cache_key() {
+        let mut empty = CapabilityProfile::unprobed("m", "ollama");
+        empty.tool_calling.score = 1.0;
+        let mut lined = CapabilityProfile::unprobed("m", "ollama");
+        lined.tool_calling.score = 1.0;
+        lined.tool_calling.encode_loss = vec!["dropped-cache-field".to_string()];
+        let mut cache = ProbeCache::default();
+        cache.put(empty).expect("put empty");
+        cache.put(lined).expect("put lines");
+        assert_eq!(cache.profiles.len(), 1);
+        let stored = cache.get("m", "ollama").expect("stored");
+        assert_eq!(stored.tool_calling.score, 1.0);
+        assert_eq!(
+            stored.tool_calling.encode_loss,
+            vec!["dropped-cache-field".to_string()]
+        );
+    }
+
+    #[test]
     fn custom_tools_change_the_cache_key() {
         let list = vec![sample_tool("alpha")];
         let other = vec![sample_tool("beta")];

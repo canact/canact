@@ -5,7 +5,7 @@
 //! should use non-streaming for tool-call turns.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeFinish, ProbeRequest, ProbeStreamChunk};
+use crate::client::{ProbeClient, ProbeFinish, ProbeStreamChunk};
 use crate::types::{ProbeResult, classify};
 use futures::StreamExt;
 
@@ -27,8 +27,16 @@ const FORCEFUL_READ_FILE: &str = "Immediately call the read_file tool with path 
 /// [`Err`], not Weak. A completed stream with no tool calls is still Weak.
 /// `Finished { Length }` plus a score below Strong is Transient (truncated),
 /// not a 30-day Weak/Medium card. Missing `Finished` is treated as Stop.
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_streaming_tool_calls<C: ProbeClient>(
     llm: &C,
+) -> Result<ProbeResult, ProbeError> {
+    probe_streaming_tool_calls_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_streaming_tool_calls_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
 ) -> Result<ProbeResult, ProbeError> {
     let tool_spec = tool(
         "read_file",
@@ -45,14 +53,14 @@ pub async fn probe_streaming_tool_calls<C: ProbeClient>(
         }),
     );
 
-    let request = ProbeRequest {
-        messages: vec![user_text(FORCEFUL_READ_FILE)],
-        tools: vec![tool_spec],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(256),
-        cache: None,
-    };
+    let request = super::probe_request(
+        vec![user_text(FORCEFUL_READ_FILE)],
+        vec![tool_spec],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(256),
+        opts.cache,
+    );
 
     let mut stream = std::pin::pin!(llm.stream_chat(request));
 
@@ -64,6 +72,7 @@ pub async fn probe_streaming_tool_calls<C: ProbeClient>(
     let mut got_any_chunk = false;
     let mut finish = ProbeFinish::Stop;
     let mut refusal_text = String::new();
+    let mut encode_loss = Vec::new();
 
     while let Some(chunk_result) = stream.next().await {
         match chunk_result {
@@ -72,7 +81,9 @@ pub async fn probe_streaming_tool_calls<C: ProbeClient>(
                     got_any_chunk = true;
                 }
                 match &chunk {
-                    ProbeStreamChunk::EncodeLoss { .. } => {}
+                    ProbeStreamChunk::EncodeLoss { lines } => {
+                        encode_loss.extend(lines.iter().cloned());
+                    }
                     ProbeStreamChunk::Finished { finish: reason } => {
                         finish = *reason;
                     }
@@ -171,6 +182,8 @@ pub async fn probe_streaming_tool_calls<C: ProbeClient>(
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss,
     })
 }
 
@@ -203,7 +216,7 @@ fn flush_read_file_args(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{ProbeFinish, ProbeResponse, ProbeStreamChunk};
+    use crate::client::{ProbeFinish, ProbeRequest, ProbeResponse, ProbeStreamChunk};
     use crate::probes::test_support::request_user_text;
     use crate::types::CapabilityLevel;
     use futures::Stream;

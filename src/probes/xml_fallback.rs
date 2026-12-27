@@ -1,7 +1,7 @@
 //! XML fallback tool-calling probe and XML parsing helpers.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeRequest};
+use crate::client::ProbeClient;
 use crate::types::{ProbeResult, classify};
 
 use super::{
@@ -23,7 +23,15 @@ const FORCEFUL_READ_FILE: &str = "Immediately call the read_file tool with path 
 /// - `0.4` - attempted `read_file` block with `<arguments>` that is not parseable
 /// - `0.0` - no tags, format-card echo (`TOOL_NAME` / `{"param":"value"}`),
 ///   or tag mention without a tool attempt
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_xml_tool_calling<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
+    probe_xml_tool_calling_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_xml_tool_calling_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
     let system = "\
 To call a tool, emit an XML block in this exact format:
 
@@ -41,14 +49,14 @@ Available tools:
 
     let user = FORCEFUL_READ_FILE;
 
-    let request = ProbeRequest {
-        messages: vec![system_text(system), user_text(user)],
-        tools: vec![],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(500),
-        cache: None,
-    };
+    let request = super::probe_request(
+        vec![system_text(system), user_text(user)],
+        vec![],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(500),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     if !response.text.contains("<tool_call>") {
@@ -128,6 +136,8 @@ Available tools:
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 

@@ -33,6 +33,10 @@ pub struct ProbeResult {
     pub level: CapabilityLevel,
     /// Human-readable explanation of how the score was determined.
     pub details: String,
+    /// Mapper diagnostics for this probe call. Empty when the host sent none.
+    /// Not a score. `classify`, `details`, and `measured_level` ignore it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encode_loss: Vec<String>,
 }
 
 impl ProbeResult {
@@ -276,6 +280,8 @@ pub(crate) fn default_probe_named(name: &str) -> ProbeResult {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Not probed (cached before this probe existed)".to_string(),
+
+        encode_loss: Vec::new(),
     }
 }
 
@@ -914,6 +920,8 @@ mod recommended_context_tests {
             max_score: 1.0,
             level: CapabilityLevel::Strong,
             details: "test".to_string(),
+
+            encode_loss: Vec::new(),
         }
     }
 
@@ -1044,6 +1052,8 @@ mod recommended_context_tests {
             max_score: 1.0,
             level: CapabilityLevel::Weak,
             details: "weak diagnostic".into(),
+
+            encode_loss: Vec::new(),
         };
         weak.token_efficiency = ProbeResult {
             name: "token_efficiency".into(),
@@ -1051,6 +1061,8 @@ mod recommended_context_tests {
             max_score: 1.0,
             level: CapabilityLevel::Weak,
             details: "weak diagnostic".into(),
+
+            encode_loss: Vec::new(),
         };
         weak.system_message_adherence = ProbeResult {
             name: "system_message_adherence".into(),
@@ -1058,6 +1070,8 @@ mod recommended_context_tests {
             max_score: 1.0,
             level: CapabilityLevel::Weak,
             details: "weak diagnostic".into(),
+
+            encode_loss: Vec::new(),
         };
         weak.code_syntax = ProbeResult {
             name: "code_syntax".into(),
@@ -1065,6 +1079,8 @@ mod recommended_context_tests {
             max_score: 1.0,
             level: CapabilityLevel::Weak,
             details: "weak diagnostic".into(),
+
+            encode_loss: Vec::new(),
         };
         weak.max_tokens_compliance = ProbeResult {
             name: "max_tokens_compliance".into(),
@@ -1072,6 +1088,8 @@ mod recommended_context_tests {
             max_score: 1.0,
             level: CapabilityLevel::Weak,
             details: "weak diagnostic".into(),
+
+            encode_loss: Vec::new(),
         };
         weak.multi_turn_memory = ProbeResult {
             name: "multi_turn_memory".into(),
@@ -1079,6 +1097,8 @@ mod recommended_context_tests {
             max_score: 1.0,
             level: CapabilityLevel::Weak,
             details: "weak diagnostic".into(),
+
+            encode_loss: Vec::new(),
         };
         let meta = HostPolicyMeta::for_suite(true, false, SuiteTier::Policy, None);
         let a = serde_json::to_vec(&strong.host_policy_envelope_with(meta)).unwrap();
@@ -1121,6 +1141,8 @@ mod recommended_context_tests {
             max_score: 1.0,
             level: CapabilityLevel::Weak,
             details: "ignored the system prompt".into(),
+
+            encode_loss: Vec::new(),
         };
         let all = p.host_policy_envelope_with(HostPolicyMeta::for_suite(
             true,
@@ -1151,6 +1173,8 @@ mod recommended_context_tests {
             max_score: 1.0,
             level: CapabilityLevel::Medium,
             details: "followed the system prompt".into(),
+
+            encode_loss: Vec::new(),
         };
         let all = p.host_policy_envelope_with(HostPolicyMeta::for_suite(
             true,
@@ -1170,6 +1194,8 @@ mod recommended_context_tests {
             max_score: 1.0,
             level: CapabilityLevel::Medium,
             details: "Skipped: diagnostic suite (use --suite=all)".into(),
+
+            encode_loss: Vec::new(),
         };
         let all = p.host_policy_envelope_with(HostPolicyMeta::for_suite(
             true,
@@ -1222,6 +1248,8 @@ mod fail_on_tests {
             max_score: 1.0,
             level,
             details: details.to_owned(),
+
+            encode_loss: Vec::new(),
         };
     }
 
@@ -1320,5 +1348,38 @@ mod fail_on_tests {
         assert_eq!(FailOn::parse(""), None);
         assert_eq!(FailOn::as_str(FailOn::Weak), "weak");
         assert_eq!(FailOn::as_str(FailOn::Degraded), "degraded");
+    }
+}
+
+#[cfg(test)]
+mod encode_loss_serde_tests {
+    use super::{CapabilityLevel, ProbeResult};
+
+    #[test]
+    fn encode_loss_round_trips_without_changing_score() {
+        let probe = ProbeResult {
+            name: "tool_calling".to_string(),
+            score: 0.25,
+            max_score: 1.0,
+            level: CapabilityLevel::Weak,
+            details: "kept".to_string(),
+            encode_loss: vec!["dropped-cache-field".to_string()],
+        };
+        let json = serde_json::to_string(&probe).expect("serialize");
+        assert!(json.contains("encodeLoss"), "{json}");
+        let back: ProbeResult = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.score, probe.score);
+        assert_eq!(back.encode_loss, probe.encode_loss);
+        assert_eq!(back.details, probe.details);
+
+        let empty = ProbeResult {
+            encode_loss: Vec::new(),
+            ..probe
+        };
+        let empty_json = serde_json::to_string(&empty).expect("serialize empty");
+        assert!(!empty_json.contains("encodeLoss"), "{empty_json}");
+        let empty_back: ProbeResult = serde_json::from_str(&empty_json).expect("deserialize empty");
+        assert_eq!(empty_back.score, empty.score);
+        assert!(empty_back.encode_loss.is_empty());
     }
 }

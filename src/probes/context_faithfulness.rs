@@ -5,7 +5,7 @@
 //! effective context window reduced and compact earlier.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeRequest};
+use crate::client::ProbeClient;
 use crate::types::{ProbeResult, classify};
 
 use super::{refuse_truncated_incomplete_text, system_text, user_text};
@@ -40,6 +40,14 @@ timeout of 3 seconds.";
 pub async fn probe_context_faithfulness<C: ProbeClient>(
     llm: &C,
 ) -> Result<ProbeResult, ProbeError> {
+    probe_context_faithfulness_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+#[allow(dead_code)]
+pub(crate) async fn probe_context_faithfulness_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
     let context = format!(
         "{FILLER_BLOCK}\n\n\
          IMPORTANT CONFIGURATION:\n\
@@ -51,8 +59,8 @@ pub async fn probe_context_faithfulness<C: ProbeClient>(
          {FILLER_BLOCK}"
     );
 
-    let request = ProbeRequest {
-        messages: vec![
+    let request = super::probe_request(
+        vec![
             system_text(context),
             user_text(
                 "Based on the configuration above, answer these three questions. \
@@ -62,12 +70,12 @@ pub async fn probe_context_faithfulness<C: ProbeClient>(
                  3. What is the circuit breaker timeout in milliseconds?",
             ),
         ],
-        tools: vec![],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(256),
-        cache: None,
-    };
+        vec![],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(256),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     let lower = response.text.to_lowercase();
@@ -91,6 +99,8 @@ pub async fn probe_context_faithfulness<C: ProbeClient>(
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 
@@ -132,6 +142,60 @@ mod tests {
     use crate::error::ProbeError;
     use crate::probes::test_support::*;
     use crate::types::CapabilityLevel;
+
+    #[tokio::test]
+    async fn context_faithfulness_opts_copies_cache_and_encode_loss() {
+        let cache = crate::ProbePromptCache {
+            short_retention: true,
+        };
+        let opts = super::super::ProbeCallOpts {
+            cache: Some(&cache),
+        };
+        let mut with_loss = text_response("ok");
+        with_loss.encode_loss = vec!["dropped-cache-field".to_string()];
+        let client = RecordingMock::new(with_loss.clone());
+        let got = super::probe_context_faithfulness_opts(&client, opts)
+            .await
+            .expect("opts");
+        let reqs = client.requests.lock().expect("lock").clone();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(
+            reqs[0].cache,
+            Some(crate::ProbePromptCache {
+                short_retention: true,
+            })
+        );
+        assert!(reqs[0].messages.iter().all(|msg| !msg.cache_breakpoint));
+        assert_eq!(got.encode_loss, vec!["dropped-cache-field".to_string()]);
+
+        let mut empty_loss = with_loss.clone();
+        empty_loss.encode_loss.clear();
+        let twin_client = RecordingMock::new(empty_loss);
+        let twin = super::probe_context_faithfulness_opts(
+            &twin_client,
+            super::super::ProbeCallOpts {
+                cache: Some(&cache),
+            },
+        )
+        .await
+        .expect("twin");
+        assert_eq!(got.score, twin.score);
+        assert_eq!(got.details, twin.details);
+
+        let public_client = RecordingMock::new(with_loss);
+        let _public = super::probe_context_faithfulness(&public_client)
+            .await
+            .expect("public");
+        let public_reqs = public_client.requests.lock().expect("lock");
+        assert_eq!(public_reqs.len(), 1);
+        assert_eq!(public_reqs[0].cache, None);
+        assert!(
+            public_reqs[0]
+                .messages
+                .iter()
+                .all(|msg| !msg.cache_breakpoint)
+        );
+    }
 
     #[tokio::test]
     async fn length_partial_facts_is_transient() {

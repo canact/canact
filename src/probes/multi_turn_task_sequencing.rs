@@ -6,7 +6,7 @@
 //! competence, unlike [`super::one_shot_tool_plan`].
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeFinish, ProbeRequest, ProbeToolCall};
+use crate::client::{ProbeClient, ProbeFinish, ProbeToolCall};
 use crate::types::{ProbeResult, classify};
 
 use super::{
@@ -100,8 +100,16 @@ fn is_precise_run(c: &ProbeToolCall) -> bool {
 /// - `0.5` - full name chain with empty, whitespace, or imprecise args
 /// - `0.3` - stops after a first read_file or edit_file, or the only call is run_command
 /// - `0.0` - no tools, or the first tool is not read_file, edit_file, or run_command
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_multi_turn_task_sequencing<C: ProbeClient>(
     llm: &C,
+) -> Result<ProbeResult, ProbeError> {
+    probe_multi_turn_task_sequencing_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_multi_turn_task_sequencing_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
 ) -> Result<ProbeResult, ProbeError> {
     let tools = tool_specs();
     let mut messages = vec![user_text(
@@ -124,18 +132,20 @@ pub async fn probe_multi_turn_task_sequencing<C: ProbeClient>(
     let mut first_tool: Option<String> = None;
     let mut turns = 0u32;
     let mut last_finish = ProbeFinish::Stop;
+    let mut encode_loss = Vec::new();
 
     for _ in 0..3 {
         turns += 1;
-        let request = ProbeRequest {
-            messages: messages.clone(),
-            tools: tools.clone(),
-            model: llm.model_id().to_string(),
-            temperature: Some(0.0),
-            max_tokens: Some(512),
-            cache: None,
-        };
-        let response = llm.chat(request).await?;
+        let request = super::probe_request(
+            messages.clone(),
+            tools.clone(),
+            llm.model_id().to_string(),
+            Some(0.0),
+            Some(512),
+            opts.cache,
+        );
+        let mut response = llm.chat(request).await?;
+        encode_loss.extend(std::mem::take(&mut response.encode_loss));
         refuse_truncated_tool_call(&response)?;
         last_finish = response.finish;
         let calls = response.tool_calls;
@@ -255,6 +265,8 @@ pub async fn probe_multi_turn_task_sequencing<C: ProbeClient>(
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss,
     })
 }
 

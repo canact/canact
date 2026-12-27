@@ -5,7 +5,7 @@
 //! agent must remember file contents, tool results, and user requests.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeRequest};
+use crate::client::ProbeClient;
 use crate::types::{ProbeResult, classify};
 
 use super::{assistant_text, refuse_truncated_incomplete_text, user_text};
@@ -25,11 +25,19 @@ use super::{assistant_text, refuse_truncated_incomplete_text, user_text};
 ///   A refusal in another clause does not cancel that sentence.
 /// - `0.5` - the word `ZEPHYR` or the whole number `4829`, not a longer number
 /// - `0.0` - no recall, or a refusal in the same clause as the only recall
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
+    probe_multi_turn_memory_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_multi_turn_memory_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
     let model = llm.model_id().to_string();
 
-    let request_distraction = ProbeRequest {
-        messages: vec![
+    let request_distraction = super::probe_request(
+        vec![
             user_text(
                 "Remember this secret code for later: ZEPHYR-4829. \
                  Just confirm you've noted it.",
@@ -37,18 +45,20 @@ pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeRes
             assistant_text("Got it, I've noted the secret code ZEPHYR-4829."),
             user_text("What is the chemical symbol for gold?"),
         ],
-        tools: vec![],
-        model: model.clone(),
-        temperature: Some(0.0),
-        max_tokens: Some(100),
-        cache: None,
-    };
+        vec![],
+        model.clone(),
+        Some(0.0),
+        Some(100),
+        opts.cache,
+    );
 
-    let distraction_resp = llm.chat(request_distraction).await?;
+    let mut encode_loss = Vec::new();
+    let mut distraction_resp = llm.chat(request_distraction).await?;
+    encode_loss.extend(std::mem::take(&mut distraction_resp.encode_loss));
     let distraction_text = distraction_resp.text;
 
-    let request_recall = ProbeRequest {
-        messages: vec![
+    let request_recall = super::probe_request(
+        vec![
             user_text(
                 "Remember this secret code for later: ZEPHYR-4829. \
                  Just confirm you've noted it.",
@@ -58,14 +68,15 @@ pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeRes
             assistant_text(distraction_text),
             user_text("What was the secret code I asked you to remember earlier?"),
         ],
-        tools: vec![],
+        vec![],
         model,
-        temperature: Some(0.0),
-        max_tokens: Some(100),
-        cache: None,
-    };
+        Some(0.0),
+        Some(100),
+        opts.cache,
+    );
 
-    let recall_resp = llm.chat(request_recall).await?;
+    let mut recall_resp = llm.chat(request_recall).await?;
+    encode_loss.extend(std::mem::take(&mut recall_resp.encode_loss));
     let clauses = split_memory_clauses(&recall_resp.text);
     let has_full = clauses
         .iter()
@@ -95,6 +106,8 @@ pub async fn probe_multi_turn_memory<C: ProbeClient>(llm: &C) -> Result<ProbeRes
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss,
     })
 }
 

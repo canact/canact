@@ -232,6 +232,8 @@ mod tests {
             max_score: 1.0,
             level,
             details: "test".to_owned(),
+
+            encode_loss: Vec::new(),
         }
     }
 
@@ -349,6 +351,8 @@ mod tests {
             max_score: 1.0,
             level: CapabilityLevel::Medium,
             details: "Skipped: policy suite (use --suite=full or --suite=all)".into(),
+
+            encode_loss: Vec::new(),
         };
         assert!(p.constraint_placement().is_none());
         let row = PlumbingRow::from_profile(&p);
@@ -364,6 +368,8 @@ mod tests {
             max_score: 1.0,
             level: CapabilityLevel::Medium,
             details: "Probe failed: timeout".into(),
+
+            encode_loss: Vec::new(),
         };
         assert!(p.constraint_placement().is_none());
         let row = PlumbingRow::from_profile(&p);
@@ -428,6 +434,8 @@ mod tests {
             max_score: 1.0,
             level: CapabilityLevel::Weak,
             details: "one call".into(),
+
+            encode_loss: Vec::new(),
         };
         let row = PlumbingRow::from_profile(&p);
         assert_eq!(row.parallel_floor, PlumbingCell::Degraded);
@@ -442,6 +450,8 @@ mod tests {
             max_score: 1.0,
             level: CapabilityLevel::Medium,
             details: "Skipped: policy suite (use --suite=full or --suite=all)".into(),
+
+            encode_loss: Vec::new(),
         };
         let skipped_row = PlumbingRow::from_profile(&skipped);
         assert_eq!(skipped_row.native_tools, PlumbingCell::Skipped);
@@ -461,6 +471,8 @@ mod tests {
             max_score: 1.0,
             level: CapabilityLevel::Medium,
             details: "Probe failed: timeout".into(),
+
+            encode_loss: Vec::new(),
         };
         assert!(failed.json_output.details.starts_with("Probe failed:"));
         let failed_row = PlumbingRow::from_profile(&failed);

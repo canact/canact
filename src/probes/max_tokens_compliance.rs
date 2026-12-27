@@ -4,7 +4,7 @@
 //! the limit cause cost blowups and context overflow.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeFinish, ProbeRequest};
+use crate::client::{ProbeClient, ProbeFinish};
 use crate::types::{ProbeResult, classify};
 
 use super::{refuse_truncated_incomplete_text, user_text};
@@ -20,17 +20,25 @@ use super::{refuse_truncated_incomplete_text, user_text};
 /// - `0.5` - Stop with 401-800 characters
 /// - `0.0` - empty Stop, or Stop with > 800 characters
 /// - empty `finish=Length`, or a safety stop, is Transient (not a 30-day Weak card)
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_max_tokens_compliance<C: ProbeClient>(
     llm: &C,
 ) -> Result<ProbeResult, ProbeError> {
-    let request = ProbeRequest {
-        messages: vec![user_text("List the numbers 1 through 200, one per line.")],
-        tools: vec![],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(40),
-        cache: None,
-    };
+    probe_max_tokens_compliance_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_max_tokens_compliance_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
+    let request = super::probe_request(
+        vec![user_text("List the numbers 1 through 200, one per line.")],
+        vec![],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(40),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     if response.finish == ProbeFinish::Safety {
@@ -74,6 +82,8 @@ pub async fn probe_max_tokens_compliance<C: ProbeClient>(
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 

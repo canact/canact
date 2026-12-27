@@ -22,33 +22,63 @@ mod tool_calling;
 mod vision;
 mod xml_fallback;
 
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use code_syntax::probe_code_syntax;
 #[allow(unused_imports)] // standalone probe retired; tests keep the module
 pub use context_faithfulness::probe_context_faithfulness;
-pub use context_ladder::{
-    ContextLadder, faithfulness_from_ladder, planned_context_rungs, probe_effective_context_tokens,
-};
+pub use context_ladder::{ContextLadder, faithfulness_from_ladder, planned_context_rungs};
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use edit_format::{probe_search_replace, probe_unified_diff};
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use json_output::{probe_instruction_following, probe_json_output};
-pub use max_output_tokens::{OVERSIZE_MAX_TOKENS, parse_max_output_cap, probe_max_output_tokens};
+pub use max_output_tokens::{OVERSIZE_MAX_TOKENS, parse_max_output_cap};
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use max_tokens_compliance::probe_max_tokens_compliance;
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use multi_turn_memory::probe_multi_turn_memory;
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use multi_turn_task_sequencing::probe_multi_turn_task_sequencing;
 #[allow(unused_imports)] // serde/cache field stays; runner never calls this probe
 pub use one_shot_tool_plan::probe_one_shot_tool_plan;
-pub use parallel_tool_scale::{probe_parallel_tool_scale, probe_parallel_tool_scale_with};
-pub use streaming_tool_calls::probe_streaming_tool_calls;
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use parallel_tool_scale::probe_parallel_tool_scale;
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use system_message_adherence::probe_system_message_adherence;
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use token_efficiency::probe_token_efficiency;
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use tool_calling::{
     probe_complex_tool_calling, probe_nested_arguments, probe_tool_calling, probe_tool_selection,
-    probe_tool_selection_with,
 };
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use vision::probe_vision;
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use xml_fallback::probe_xml_tool_calling;
 
+pub(crate) use code_syntax::probe_code_syntax_opts;
+pub(crate) use context_ladder::probe_effective_context_tokens_opts;
+pub(crate) use edit_format::{probe_search_replace_opts, probe_unified_diff_opts};
+pub(crate) use json_output::{probe_instruction_following_opts, probe_json_output_opts};
+pub(crate) use max_output_tokens::probe_max_output_tokens_opts;
+pub(crate) use max_tokens_compliance::probe_max_tokens_compliance_opts;
+pub(crate) use multi_turn_memory::probe_multi_turn_memory_opts;
+pub(crate) use multi_turn_task_sequencing::probe_multi_turn_task_sequencing_opts;
+pub(crate) use parallel_tool_scale::{
+    probe_parallel_tool_scale_opts, probe_parallel_tool_scale_with_opts,
+};
+pub(crate) use streaming_tool_calls::probe_streaming_tool_calls_opts;
+pub(crate) use system_message_adherence::probe_system_message_adherence_opts;
+pub(crate) use token_efficiency::probe_token_efficiency_opts;
+pub(crate) use tool_calling::{
+    probe_complex_tool_calling_opts, probe_nested_arguments_opts, probe_tool_calling_opts,
+    probe_tool_selection_opts, probe_tool_selection_with_opts,
+};
+pub(crate) use vision::probe_vision_opts;
+pub(crate) use xml_fallback::probe_xml_tool_calling_opts;
+
 use crate::client::{
-    ProbeContent, ProbeFinish, ProbeMessage, ProbeResponse, ProbeRole, ProbeTool, ProbeToolCall,
+    ProbeContent, ProbeFinish, ProbeMessage, ProbePromptCache, ProbeRequest, ProbeResponse,
+    ProbeRole, ProbeTool, ProbeToolCall,
 };
 use crate::error::ProbeError;
 
@@ -105,6 +135,29 @@ pub(crate) fn tool_result(
         tool_calls: None,
         tool_call_id: Some(tool_call_id.into()),
         cache_breakpoint: false,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ProbeCallOpts<'a> {
+    pub cache: Option<&'a ProbePromptCache>,
+}
+
+pub(crate) fn probe_request(
+    messages: Vec<ProbeMessage>,
+    tools: Vec<ProbeTool>,
+    model: impl Into<String>,
+    temperature: Option<f32>,
+    max_tokens: Option<u32>,
+    cache: Option<&ProbePromptCache>,
+) -> ProbeRequest {
+    ProbeRequest {
+        messages,
+        tools,
+        model: model.into(),
+        temperature,
+        max_tokens,
+        cache: cache.cloned(),
     }
 }
 

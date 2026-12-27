@@ -16,6 +16,8 @@ fn sample_profile() -> CapabilityProfile {
         max_score: 1.0,
         level: classify(0.9),
         details: "test".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     let mut p = CapabilityProfile::unprobed("m", "p");
     p.tool_calling = pr("tool_calling");
@@ -104,6 +106,8 @@ fn transient_xml_medium_does_not_open_can_use_tools() {
         max_score: 1.0,
         level: CapabilityLevel::Weak,
         details: "does not support tools".into(),
+
+        encode_loss: Vec::new(),
     };
     card.xml_tool_calling = xml;
     assert!(!card.can_use_tools());

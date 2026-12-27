@@ -6,7 +6,7 @@
 //! that can only emit 1-2 calls per turn require extra round-trips.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeRequest, ProbeTool};
+use crate::client::{ProbeClient, ProbeTool};
 use crate::types::{ProbeResult, classify};
 
 use super::{
@@ -41,17 +41,34 @@ fn usable_read_path(arguments: &serde_json::Map<String, serde_json::Value>) -> O
 /// - `0.2` - 1 call
 /// - `0.1` - named `read_file` but no usable path
 /// - `0.0` - no tool calls
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_parallel_tool_scale<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
-    probe_parallel_tool_scale_with(llm, None).await
+    probe_parallel_tool_scale_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_parallel_tool_scale_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
+    probe_parallel_tool_scale_with_opts(llm, None, opts).await
 }
 
 /// Same probe as [`probe_parallel_tool_scale`] when `tools` is `None`.
 ///
 /// `Some` sends that list. A call counts when its name is in the list.
 /// The 5 / 4 / 3 / 2 / 1 thresholds stay the same.
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_parallel_tool_scale_with<C: ProbeClient>(
     llm: &C,
     tools: Option<&[ProbeTool]>,
+) -> Result<ProbeResult, ProbeError> {
+    probe_parallel_tool_scale_with_opts(llm, tools, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_parallel_tool_scale_with_opts<C: ProbeClient>(
+    llm: &C,
+    tools: Option<&[ProbeTool]>,
+    opts: super::ProbeCallOpts<'_>,
 ) -> Result<ProbeResult, ProbeError> {
     let builtin_prompt = "Read ALL FIVE of these files in a SINGLE response by calling \
                  read_file five times:\n\
@@ -97,14 +114,14 @@ pub async fn probe_parallel_tool_scale_with<C: ProbeClient>(
         )
     };
 
-    let request = ProbeRequest {
-        messages: vec![user_text(prompt)],
-        tools: request_tools,
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(512),
-        cache: None,
-    };
+    let request = super::probe_request(
+        vec![user_text(prompt)],
+        request_tools,
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(512),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     refuse_truncated_tool_call(&response)?;
@@ -158,6 +175,8 @@ pub async fn probe_parallel_tool_scale_with<C: ProbeClient>(
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 

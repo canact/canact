@@ -288,6 +288,8 @@ mod tests {
             max_score: 1.0,
             level,
             details: "test".to_owned(),
+
+            encode_loss: Vec::new(),
         };
         let mut p = CapabilityProfile::unprobed("qwen2.5-coder", "ollama");
         p.tool_calling = pr("tool_calling", CapabilityLevel::Strong);
