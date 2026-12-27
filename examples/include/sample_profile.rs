@@ -11,7 +11,8 @@ fn probe(name: &str, level: CapabilityLevel) -> ProbeResult {
         max_score: 1.0,
         level,
         details: "example".to_owned(),
-    }
+
+        encode_loss: Vec::new(),}
 }
 
 fn sample_profile() -> CapabilityProfile {

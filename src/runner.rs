@@ -8,7 +8,7 @@ use tokio::sync::Semaphore;
 use tracing::warn;
 
 use crate::cache::ProbeCache;
-use crate::client::{ProbeClient, ProbeTool};
+use crate::client::{ProbeClient, ProbePromptCache, ProbeTool};
 use crate::error::ProbeError;
 use crate::probes;
 use crate::types::{
@@ -131,6 +131,7 @@ pub struct ProbeRunner<C: ProbeClient> {
     suite: SuiteTier,
     last_run: Mutex<Option<ProbeRun>>,
     tools: Option<Vec<ProbeTool>>,
+    prompt_cache: Option<ProbePromptCache>,
 }
 
 impl<C: ProbeClient> ProbeRunner<C> {
@@ -151,6 +152,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
             suite: SuiteTier::Full,
             last_run: Mutex::new(None),
             tools: None,
+            prompt_cache: None,
         }
     }
 
@@ -168,6 +170,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
             suite: SuiteTier::Policy,
             last_run: Mutex::new(None),
             tools: None,
+            prompt_cache: None,
         }
     }
 
@@ -179,6 +182,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
             suite: SuiteTier::Policy,
             last_run: self.last_run,
             tools: self.tools,
+            prompt_cache: self.prompt_cache,
         }
     }
 
@@ -190,6 +194,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
             suite: SuiteTier::Full,
             last_run: self.last_run,
             tools: self.tools,
+            prompt_cache: self.prompt_cache,
         }
     }
 
@@ -201,6 +206,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
             suite,
             last_run: self.last_run,
             tools: self.tools,
+            prompt_cache: self.prompt_cache,
         }
     }
 
@@ -212,6 +218,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
             suite: self.suite,
             last_run: self.last_run,
             tools: self.tools,
+            prompt_cache: self.prompt_cache,
         }
     }
 
@@ -223,6 +230,22 @@ impl<C: ProbeClient> ProbeRunner<C> {
             suite: self.suite,
             last_run: self.last_run,
             tools: Some(tools),
+            prompt_cache: self.prompt_cache,
+        }
+    }
+
+    /// Copy `cache` onto every `ProbeRequest` this suite builds.
+    ///
+    /// Default is unset (`None`), which leaves provider prompt cache off.
+    /// This does not set `ProbeMessage.cache_breakpoint`.
+    pub fn prompt_cache(self, cache: ProbePromptCache) -> Self {
+        Self {
+            client: self.client,
+            concurrency: self.concurrency,
+            suite: self.suite,
+            last_run: self.last_run,
+            tools: self.tools,
+            prompt_cache: Some(cache),
         }
     }
 
@@ -251,52 +274,72 @@ impl<C: ProbeClient> ProbeRunner<C> {
     /// Run all probes and report whether the profile is safe to cache.
     pub async fn run_detailed(&self) -> Result<ProbeRun, ProbeError> {
         crate::cache::validate_probe_identity(self.client.model_id(), self.client.provider())?;
+        let opts = probes::ProbeCallOpts {
+            cache: self.prompt_cache.as_ref(),
+        };
         let sem = Arc::new(Semaphore::new(self.concurrency));
 
-        let tool_fut = Self::gated(&sem, probes::probe_tool_calling(&self.client));
-        let json_fut = Self::gated(&sem, probes::probe_json_output(&self.client));
-        let instr_fut = Self::gated(&sem, probes::probe_instruction_following(&self.client));
-        let sr_fut = Self::gated(&sem, probes::probe_search_replace(&self.client));
-        let diff_fut = Self::gated(&sem, probes::probe_unified_diff(&self.client));
-        let complex_fut = Self::gated(&sem, probes::probe_complex_tool_calling(&self.client));
-        let nested_fut = Self::gated(&sem, probes::probe_nested_arguments(&self.client));
+        let tool_fut = Self::gated(&sem, probes::probe_tool_calling_opts(&self.client, opts));
+        let json_fut = Self::gated(&sem, probes::probe_json_output_opts(&self.client, opts));
+        let instr_fut = Self::gated(
+            &sem,
+            probes::probe_instruction_following_opts(&self.client, opts),
+        );
+        let sr_fut = Self::gated(&sem, probes::probe_search_replace_opts(&self.client, opts));
+        let diff_fut = Self::gated(&sem, probes::probe_unified_diff_opts(&self.client, opts));
+        let complex_fut = Self::gated(
+            &sem,
+            probes::probe_complex_tool_calling_opts(&self.client, opts),
+        );
+        let nested_fut = Self::gated(
+            &sem,
+            probes::probe_nested_arguments_opts(&self.client, opts),
+        );
         let caller_tools = self.tools.as_deref();
-        let tool_sel_fut = Self::gated(&sem, run_tool_selection(&self.client, caller_tools));
-        let streaming_fut = Self::gated(&sem, probes::probe_streaming_tool_calls(&self.client));
+        let tool_sel_fut = Self::gated(&sem, run_tool_selection(&self.client, caller_tools, opts));
+        let streaming_fut = Self::gated(
+            &sem,
+            probes::probe_streaming_tool_calls_opts(&self.client, opts),
+        );
         let code_syntax_fut = Self::gated_or_skip_named(
             !self.suite.run_diagnostics(),
             &sem,
             "code_syntax",
             DIAGNOSTIC_SKIP,
-            probes::probe_code_syntax(&self.client),
+            probes::probe_code_syntax_opts(&self.client, opts),
         );
         let max_tok_fut = Self::gated_or_skip_named(
             !self.suite.run_diagnostics(),
             &sem,
             "max_tokens_compliance",
             DIAGNOSTIC_SKIP,
-            probes::probe_max_tokens_compliance(&self.client),
+            probes::probe_max_tokens_compliance_opts(&self.client, opts),
         );
         let sys_msg_fut = Self::gated_or_skip_named(
             !self.suite.run_diagnostics(),
             &sem,
             "system_message_adherence",
             DIAGNOSTIC_SKIP,
-            probes::probe_system_message_adherence(&self.client),
+            probes::probe_system_message_adherence_opts(&self.client, opts),
         );
         let efficiency_fut = Self::gated_or_skip_named(
             !self.suite.run_diagnostics(),
             &sem,
             "token_efficiency",
             DIAGNOSTIC_SKIP,
-            probes::probe_token_efficiency(&self.client),
+            probes::probe_token_efficiency_opts(&self.client, opts),
         );
-        let par_scale_fut = Self::gated(&sem, run_parallel_tool_scale(&self.client, caller_tools));
+        let par_scale_fut = Self::gated(
+            &sem,
+            run_parallel_tool_scale(&self.client, caller_tools, opts),
+        );
         let vision_flag = self.client.catalog().supports_vision;
         let vision_enabled = vision_flag == Some(true);
         let vision_fut = async {
             match vision_flag {
-                Some(true) => Self::gated(&sem, probes::probe_vision(&self.client)).await,
+                Some(true) => {
+                    Self::gated(&sem, probes::probe_vision_opts(&self.client, opts)).await
+                }
                 Some(false) => Ok(vision_skip(VISION_SKIP_FLAG)),
                 None => Ok(vision_skip(VISION_SKIP_NOT_REQUESTED)),
             }
@@ -368,14 +411,14 @@ impl<C: ProbeClient> ProbeRunner<C> {
                 &sem,
                 "multi_turn_task_sequencing",
                 PROMOTED_SKIP,
-                probes::probe_multi_turn_task_sequencing(&self.client),
+                probes::probe_multi_turn_task_sequencing_opts(&self.client, opts),
             ),
             Self::gated_or_skip_named(
                 skip_diag,
                 &sem,
                 "multi_turn_memory",
                 DIAGNOSTIC_SKIP,
-                probes::probe_multi_turn_memory(&self.client),
+                probes::probe_multi_turn_memory_opts(&self.client, opts),
             ),
         );
         let one_shot_tool_plan = take_probe(&mut cacheable, plan_r, "one_shot_tool_plan")?;
@@ -388,7 +431,12 @@ impl<C: ProbeClient> ProbeRunner<C> {
                 .acquire()
                 .await
                 .map_err(|_| ProbeError::Internal("probe semaphore closed unexpectedly".into()))?;
-            probes::probe_effective_context_tokens(&self.client, self.suite.skip_expensive()).await
+            probes::probe_effective_context_tokens_opts(
+                &self.client,
+                self.suite.skip_expensive(),
+                opts,
+            )
+            .await
         };
         let context_faithfulness = probes::faithfulness_from_ladder(&ladder);
         let ladder_tokens = take_ladder(&mut cacheable, ladder)?;
@@ -408,7 +456,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
                 .map_err(|_| ProbeError::Internal("probe semaphore closed unexpectedly".into()))?;
             take_max_output(
                 &mut cacheable,
-                probes::probe_max_output_tokens(&self.client).await,
+                probes::probe_max_output_tokens_opts(&self.client, opts).await,
             )?
         };
 
@@ -419,11 +467,17 @@ impl<C: ProbeClient> ProbeRunner<C> {
                 max_score: 1.0,
                 level: CapabilityLevel::Strong,
                 details: XML_INFERRED.to_string(),
+
+                encode_loss: Vec::new(),
             }
         } else {
             take_probe(
                 &mut cacheable,
-                Self::gated(&sem, probes::probe_xml_tool_calling(&self.client)).await,
+                Self::gated(
+                    &sem,
+                    probes::probe_xml_tool_calling_opts(&self.client, opts),
+                )
+                .await,
                 "xml_tool_calling",
             )?
         };
@@ -508,20 +562,22 @@ impl<C: ProbeClient> ProbeRunner<C> {
 async fn run_tool_selection<C: ProbeClient>(
     client: &C,
     tools: Option<&[ProbeTool]>,
+    opts: probes::ProbeCallOpts<'_>,
 ) -> Result<ProbeResult, ProbeError> {
     match tools {
-        None => probes::probe_tool_selection(client).await,
-        Some(list) => probes::probe_tool_selection_with(client, Some(list)).await,
+        None => probes::probe_tool_selection_opts(client, opts).await,
+        Some(list) => probes::probe_tool_selection_with_opts(client, Some(list), opts).await,
     }
 }
 
 async fn run_parallel_tool_scale<C: ProbeClient>(
     client: &C,
     tools: Option<&[ProbeTool]>,
+    opts: probes::ProbeCallOpts<'_>,
 ) -> Result<ProbeResult, ProbeError> {
     match tools {
-        None => probes::probe_parallel_tool_scale(client).await,
-        Some(list) => probes::probe_parallel_tool_scale_with(client, Some(list)).await,
+        None => probes::probe_parallel_tool_scale_opts(client, opts).await,
+        Some(list) => probes::probe_parallel_tool_scale_with_opts(client, Some(list), opts).await,
     }
 }
 
@@ -582,6 +638,8 @@ fn named_skip(name: &str, details: &str) -> ProbeResult {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: details.to_string(),
+
+        encode_loss: Vec::new(),
     }
 }
 
@@ -592,6 +650,8 @@ fn vision_skip(details: &'static str) -> ProbeResult {
         max_score: 1.0,
         level: CapabilityLevel::Weak,
         details: details.to_string(),
+
+        encode_loss: Vec::new(),
     }
 }
 
@@ -676,6 +736,8 @@ pub fn resolve_probe(
                         max_score: 1.0,
                         level: CapabilityLevel::Weak,
                         details: "Image exceeds the model size limit".to_string(),
+
+                        encode_loss: Vec::new(),
                     },
                     true,
                 ));
@@ -690,6 +752,8 @@ pub fn resolve_probe(
                         max_score: 1.0,
                         level: CapabilityLevel::Weak,
                         details: MALFORMED_TOOL_DETAILS.to_string(),
+
+                        encode_loss: Vec::new(),
                     },
                     true,
                 ));
@@ -708,6 +772,8 @@ pub fn resolve_probe(
                         max_score: 1.0,
                         level: CapabilityLevel::Weak,
                         details: "Model does not support multimodal requests".to_string(),
+
+                        encode_loss: Vec::new(),
                     },
                     true,
                 ));
@@ -722,6 +788,8 @@ pub fn resolve_probe(
                         max_score: 1.0,
                         level: CapabilityLevel::Weak,
                         details: NO_TOOLS_DETAILS.to_owned(),
+
+                        encode_loss: Vec::new(),
                     },
                     true,
                 ))
@@ -734,6 +802,8 @@ pub fn resolve_probe(
                         max_score: 1.0,
                         level: CapabilityLevel::Medium,
                         details: format!("Probe failed: {err}"),
+
+                        encode_loss: Vec::new(),
                     },
                     tools_not_supported,
                 ))
@@ -806,6 +876,8 @@ mod window_cache_tests {
             tokens: Some(4096),
             error: Err(ProbeError::Llm("context length exceeded".into())),
             recall_hits: 3,
+
+            encode_loss: Vec::new(),
         };
         let floor = take_ladder(&mut cacheable, ladder).expect("floor");
         assert_eq!(floor, Some(4096));
@@ -819,6 +891,8 @@ mod window_cache_tests {
             tokens: Some(4096),
             error: Err(ProbeError::Transient("timed out".into())),
             recall_hits: 3,
+
+            encode_loss: Vec::new(),
         };
         let floor = take_ladder(&mut cacheable, ladder).expect("floor");
         assert_eq!(floor, Some(4096));
@@ -834,6 +908,8 @@ mod window_cache_tests {
                 "Unsupported parameter: 'max_tokens'".into(),
             )),
             recall_hits: 3,
+
+            encode_loss: Vec::new(),
         };
         let floor = take_ladder(&mut cacheable, ladder).expect("floor");
         assert_eq!(floor, Some(4096));
@@ -850,7 +926,8 @@ mod window_cache_tests {
                 message: "Request too large for gpt-4o on tokens per min (TPM): Limit 10000, Requested 12000".into(),
             }),
             recall_hits: 3,
-        };
+
+            encode_loss: Vec::new(),};
         let floor = take_ladder(&mut cacheable, ladder).expect("floor");
         assert_eq!(floor, Some(4096));
         assert!(!cacheable);
@@ -866,7 +943,8 @@ mod window_cache_tests {
                     .into(),
             )),
             recall_hits: 3,
-        };
+
+            encode_loss: Vec::new(),};
         let floor = take_ladder(&mut cacheable, ladder).expect("floor");
         assert_eq!(floor, Some(4096));
         assert!(!cacheable);
@@ -906,5 +984,576 @@ mod safety_stop_cache_tests {
         assert!(cacheable);
         assert_eq!(result.level, CapabilityLevel::Weak);
         assert_eq!(result.details, "Model does not support tools");
+    }
+}
+
+#[cfg(test)]
+mod probe_runner_loss_tests {
+    use std::future::Future;
+    use std::sync::{Arc, Mutex};
+
+    use futures::Stream;
+
+    use crate::client::{
+        CatalogPriors, ProbeClient, ProbeContent, ProbeContentPart, ProbeFinish, ProbeRequest,
+        ProbeResponse, ProbeStreamChunk, ProbeTool, ProbeToolCall,
+    };
+    use crate::error::ProbeError;
+    use crate::types::{CapabilityProfile, DIMENSION_NAMES, SuiteTier};
+    use crate::{ProbePromptCache, ProbeRunner};
+
+    use super::XML_INFERRED;
+
+    const CHAT_LINE: &str = "dropped-cache-field";
+    const STREAM_LINE: &str = "stream-dropped-cache-field";
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum CallKind {
+        Chat,
+        Stream,
+    }
+
+    #[derive(Clone)]
+    struct Recorded {
+        kind: CallKind,
+        request: ProbeRequest,
+    }
+
+    struct SuiteInner {
+        strong_tools: bool,
+        chat_loss: Vec<String>,
+        stream_loss: Option<Vec<String>>,
+        catalog: CatalogPriors,
+        requests: Mutex<Vec<Recorded>>,
+    }
+
+    #[derive(Clone)]
+    struct SuiteClient {
+        inner: Arc<SuiteInner>,
+    }
+
+    impl SuiteClient {
+        fn new(
+            strong_tools: bool,
+            chat_loss: Vec<String>,
+            stream_loss: Option<Vec<String>>,
+            vision: Option<bool>,
+        ) -> Self {
+            Self {
+                inner: Arc::new(SuiteInner {
+                    strong_tools,
+                    chat_loss,
+                    stream_loss,
+                    catalog: CatalogPriors {
+                        supports_vision: vision,
+                        ..CatalogPriors::default()
+                    },
+                    requests: Mutex::new(Vec::new()),
+                }),
+            }
+        }
+
+        fn recorded(&self) -> Vec<Recorded> {
+            self.inner.requests.lock().expect("request lock").clone()
+        }
+
+        fn record(&self, kind: CallKind, req: &ProbeRequest) {
+            self.inner
+                .requests
+                .lock()
+                .expect("request lock")
+                .push(Recorded {
+                    kind,
+                    request: req.clone(),
+                });
+        }
+
+        fn chat_response(&self, req: &ProbeRequest) -> ProbeResponse {
+            let encode_loss = self.inner.chat_loss.clone();
+            if self.inner.strong_tools && !req.tools.is_empty() {
+                ProbeResponse {
+                    text: String::new(),
+                    tool_calls: vec![ProbeToolCall {
+                        id: "call_1".to_string(),
+                        name: req.tools[0].name.clone(),
+                        arguments: serde_json::json!({"path": "/tmp/test.txt"})
+                            .as_object()
+                            .expect("path")
+                            .clone(),
+                    }],
+                    finish: ProbeFinish::ToolCalls,
+                    usage: None,
+                    encode_loss,
+                }
+            } else {
+                ProbeResponse {
+                    text: "ok".to_string(),
+                    tool_calls: Vec::new(),
+                    finish: ProbeFinish::Stop,
+                    usage: None,
+                    encode_loss,
+                }
+            }
+        }
+
+        fn stream_items(&self, req: &ProbeRequest) -> Vec<Result<ProbeStreamChunk, ProbeError>> {
+            let mut items = Vec::new();
+            if let Some(lines) = &self.inner.stream_loss {
+                items.push(Ok(ProbeStreamChunk::EncodeLoss {
+                    lines: lines.clone(),
+                }));
+            }
+            if req.tools.is_empty() {
+                items.push(Ok(ProbeStreamChunk::TextDelta {
+                    text: "ok".to_string(),
+                }));
+            } else {
+                items.push(Ok(ProbeStreamChunk::ToolCallStart {
+                    id: "call_1".to_string(),
+                    name: req.tools[0].name.clone(),
+                    index: 0,
+                }));
+                items.push(Ok(ProbeStreamChunk::ToolCallArgDelta {
+                    delta: "{}".to_string(),
+                    index: 0,
+                }));
+                items.push(Ok(ProbeStreamChunk::ToolCallEnd));
+            }
+            items
+        }
+    }
+
+    impl ProbeClient for SuiteClient {
+        fn chat(
+            &self,
+            req: ProbeRequest,
+        ) -> impl Future<Output = Result<ProbeResponse, ProbeError>> + Send {
+            self.record(CallKind::Chat, &req);
+            let response = self.chat_response(&req);
+            async move { Ok(response) }
+        }
+
+        fn stream_chat(
+            &self,
+            req: ProbeRequest,
+        ) -> impl Stream<Item = Result<ProbeStreamChunk, ProbeError>> + Send {
+            self.record(CallKind::Stream, &req);
+            futures::stream::iter(self.stream_items(&req))
+        }
+
+        fn model_id(&self) -> &str {
+            "m"
+        }
+
+        fn provider(&self) -> &str {
+            "ollama"
+        }
+
+        fn catalog(&self) -> CatalogPriors {
+            self.inner.catalog.clone()
+        }
+    }
+
+    fn chat_lines() -> Vec<String> {
+        vec![CHAT_LINE.to_string()]
+    }
+
+    fn stream_lines() -> Vec<String> {
+        vec![STREAM_LINE.to_string()]
+    }
+
+    fn repeated(times: usize) -> Vec<String> {
+        vec![CHAT_LINE.to_string(); times]
+    }
+
+    fn message_text(req: &ProbeRequest) -> String {
+        let mut out = String::new();
+        for message in &req.messages {
+            match &message.content {
+                ProbeContent::Text(text) => out.push_str(text),
+                ProbeContent::Parts(parts) => {
+                    for part in parts {
+                        if let ProbeContentPart::Text { text } = part {
+                            out.push_str(text);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn has_image(req: &ProbeRequest) -> bool {
+        req.messages.iter().any(|message| match &message.content {
+            ProbeContent::Parts(parts) => parts
+                .iter()
+                .any(|part| matches!(part, ProbeContentPart::ImageBase64 { .. })),
+            ProbeContent::Text(_) => false,
+        })
+    }
+
+    fn count_text(reqs: &[Recorded], marker: &str) -> usize {
+        reqs.iter()
+            .filter(|rec| message_text(&rec.request).contains(marker))
+            .count()
+    }
+
+    fn assert_cache(reqs: &[Recorded], cache: Option<ProbePromptCache>) {
+        assert!(!reqs.is_empty(), "suite sent no requests");
+        for rec in reqs {
+            assert_eq!(rec.request.cache, cache);
+            assert!(rec.request.messages.iter().all(|msg| !msg.cache_breakpoint));
+        }
+    }
+
+    fn assert_loss(profile: &CapabilityProfile, name: &str, lines: &[String]) {
+        assert_eq!(
+            &profile.dimension_result(name).expect(name).encode_loss,
+            lines,
+            "{name}"
+        );
+    }
+
+    fn assert_same_scores(left: &CapabilityProfile, right: &CapabilityProfile) {
+        for name in DIMENSION_NAMES {
+            let a = left.dimension_result(name).expect(name);
+            let b = right.dimension_result(name).expect(name);
+            assert_eq!(a.score, b.score, "{name}");
+            assert_eq!(a.max_score, b.max_score, "{name}");
+            assert_eq!(a.level, b.level, "{name}");
+            assert_eq!(a.details, b.details, "{name}");
+        }
+        assert_eq!(
+            left.effective_context_tokens,
+            right.effective_context_tokens
+        );
+        assert_eq!(left.probed_context_floor, right.probed_context_floor);
+        assert_eq!(left.max_output_tokens, right.max_output_tokens);
+    }
+
+    fn assert_same_profile(left: &CapabilityProfile, right: &CapabilityProfile) {
+        assert_same_scores(left, right);
+        for name in DIMENSION_NAMES {
+            assert_eq!(
+                left.dimension_result(name).expect(name).encode_loss,
+                right.dimension_result(name).expect(name).encode_loss,
+                "{name}"
+            );
+        }
+    }
+
+    fn short_cache() -> ProbePromptCache {
+        ProbePromptCache {
+            short_retention: true,
+        }
+    }
+
+    fn lookup_tool() -> Vec<ProbeTool> {
+        vec![ProbeTool {
+            name: "lookup_issue".to_string(),
+            description: "Look up an issue".to_string(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+        }]
+    }
+
+    fn lookup_requests(reqs: &[Recorded]) -> Vec<&Recorded> {
+        reqs.iter()
+            .filter(|rec| {
+                rec.request
+                    .tools
+                    .iter()
+                    .any(|tool| tool.name == "lookup_issue")
+            })
+            .collect()
+    }
+
+    async fn run_suite(client: SuiteClient, suite: SuiteTier) -> CapabilityProfile {
+        ProbeRunner::new(client)
+            .suite(suite)
+            .run()
+            .await
+            .expect("probe run")
+    }
+
+    #[tokio::test]
+    async fn probe_runner_keeps_host_encode_loss() {
+        let client = SuiteClient::new(true, chat_lines(), None, None);
+        let profile = run_suite(client.clone(), SuiteTier::All).await;
+        let all_reqs = client.recorded();
+        let detailed = ProbeRunner::new(SuiteClient::new(true, chat_lines(), None, None))
+            .suite(SuiteTier::All)
+            .run_detailed()
+            .await
+            .expect("detailed");
+        assert_same_profile(&profile, &detailed.profile);
+
+        for name in [
+            "tool_calling",
+            "json_output",
+            "instruction_following",
+            "search_replace",
+            "unified_diff",
+            "complex_tool_calling",
+            "nested_arguments",
+            "tool_selection",
+            "parallel_tool_scale",
+            "code_syntax",
+            "max_tokens_compliance",
+            "system_message_adherence",
+            "token_efficiency",
+            "context_faithfulness",
+        ] {
+            assert_loss(&profile, name, &chat_lines());
+        }
+        let memory_n = count_text(&all_reqs, "ZEPHYR-4829");
+        assert!(memory_n >= 1);
+        assert_loss(&profile, "multi_turn_memory", &repeated(memory_n));
+        let seq_n = count_text(&all_reqs, "You will receive tool results between turns");
+        assert!(seq_n >= 1);
+        assert_loss(&profile, "multi_turn_task_sequencing", &repeated(seq_n));
+        assert_loss(&profile, "streaming_tool_calls", &[]);
+        assert_loss(&profile, "xml_tool_calling", &[]);
+        assert_eq!(profile.xml_tool_calling.details, XML_INFERRED);
+        assert_loss(&profile, "one_shot_tool_plan", &[]);
+        assert_loss(&profile, "vision", &[]);
+        assert!(!profile.format_human_table(false).contains(CHAT_LINE));
+        assert!(!profile.format_human_table(true).contains(CHAT_LINE));
+        assert!(
+            !profile
+                .host_policy_envelope()
+                .to_string()
+                .contains(CHAT_LINE)
+        );
+
+        let empty = SuiteClient::new(true, Vec::new(), None, None);
+        let empty_profile = run_suite(empty, SuiteTier::All).await;
+        assert_same_scores(&profile, &empty_profile);
+
+        let policy_at = all_reqs.len();
+        let policy = run_suite(client.clone(), SuiteTier::Policy).await;
+        let recorded = client.recorded();
+        let policy_reqs = &recorded[policy_at..];
+        for marker in [
+            "ZEPHYR-4829",
+            "You will receive tool results between turns",
+            "What is 2+2?",
+            "merge_sorted",
+            "STATUS:ok",
+            "List the numbers 1 through 200",
+            "Call the appropriate tools in the right order",
+            "Look at the image",
+            "9847",
+        ] {
+            assert_eq!(count_text(policy_reqs, marker), 0, "{marker}");
+        }
+        for name in [
+            "tool_calling",
+            "json_output",
+            "instruction_following",
+            "search_replace",
+            "unified_diff",
+            "complex_tool_calling",
+            "nested_arguments",
+            "tool_selection",
+            "parallel_tool_scale",
+            "context_faithfulness",
+        ] {
+            assert_loss(&policy, name, &chat_lines());
+        }
+        for name in [
+            "multi_turn_memory",
+            "multi_turn_task_sequencing",
+            "token_efficiency",
+            "code_syntax",
+            "system_message_adherence",
+            "max_tokens_compliance",
+            "one_shot_tool_plan",
+            "vision",
+            "streaming_tool_calls",
+            "xml_tool_calling",
+        ] {
+            assert_loss(&policy, name, &[]);
+        }
+        assert_eq!(policy.xml_tool_calling.details, XML_INFERRED);
+        assert_eq!(
+            count_text(policy_reqs, "IMPORTANT CONTEXT LADDER MARKERS"),
+            1
+        );
+        assert!(count_text(policy_reqs, "Analyze the word") >= 1);
+        assert!(policy_reqs.iter().any(|rec| {
+            message_text(&rec.request).contains("Reply with the single word ok.")
+                && rec.request.max_tokens == Some(crate::OVERSIZE_MAX_TOKENS)
+        }));
+        assert!(policy_reqs.iter().any(|rec| rec.kind == CallKind::Stream));
+    }
+
+    #[tokio::test]
+    async fn probe_runner_collects_stream_encode_loss() {
+        let with_stream = SuiteClient::new(true, Vec::new(), Some(stream_lines()), None);
+        let without = SuiteClient::new(true, Vec::new(), None, None);
+        let profile = run_suite(with_stream, SuiteTier::Policy).await;
+        let twin = run_suite(without, SuiteTier::Policy).await;
+        assert_eq!(profile.streaming_tool_calls.encode_loss, stream_lines());
+        assert!(profile.tool_calling.encode_loss.is_empty());
+        assert_eq!(
+            profile.streaming_tool_calls.score,
+            twin.streaming_tool_calls.score
+        );
+        assert_eq!(
+            profile.streaming_tool_calls.max_score,
+            twin.streaming_tool_calls.max_score
+        );
+        assert_eq!(
+            profile.streaming_tool_calls.level,
+            twin.streaming_tool_calls.level
+        );
+        assert_eq!(
+            profile.streaming_tool_calls.details,
+            twin.streaming_tool_calls.details
+        );
+        assert!(!profile.streaming_tool_calls.details.contains(STREAM_LINE));
+        assert!(!profile.format_human_table(false).contains(STREAM_LINE));
+        assert!(!profile.format_human_table(true).contains(STREAM_LINE));
+        assert!(
+            !profile
+                .host_policy_envelope()
+                .to_string()
+                .contains(STREAM_LINE)
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_runner_empty_encode_loss_stays_empty() {
+        let client = SuiteClient::new(true, Vec::new(), None, None);
+        let profile = run_suite(client, SuiteTier::All).await;
+        for name in DIMENSION_NAMES {
+            assert!(
+                profile
+                    .dimension_result(name)
+                    .expect(name)
+                    .encode_loss
+                    .is_empty(),
+                "{name}"
+            );
+        }
+        assert!(!profile.format_human_table(false).contains("encode loss"));
+        assert!(!profile.format_human_table(true).contains("encode loss"));
+        assert!(
+            !profile
+                .host_policy_envelope()
+                .to_string()
+                .contains("encodeLoss")
+        );
+        let json = serde_json::to_string(&profile.tool_calling).expect("json");
+        assert!(!json.contains("encodeLoss"), "{json}");
+    }
+
+    #[tokio::test]
+    async fn probe_runner_default_leaves_cache_unset() {
+        let all_client = SuiteClient::new(false, Vec::new(), None, None);
+        let _all = run_suite(all_client.clone(), SuiteTier::All).await;
+        assert_cache(&all_client.recorded(), None);
+
+        let vision_client = SuiteClient::new(false, Vec::new(), None, Some(true));
+        let _vision = run_suite(vision_client.clone(), SuiteTier::Policy).await;
+        let vision_reqs = vision_client.recorded();
+        assert_cache(&vision_reqs, None);
+        let vision = vision_reqs
+            .iter()
+            .find(|rec| message_text(&rec.request).contains("Look at the image"))
+            .expect("vision request");
+        assert!(has_image(&vision.request));
+        assert!(count_text(&vision_reqs, "To call a tool, emit an XML block") >= 1);
+
+        let tools_client = SuiteClient::new(true, Vec::new(), None, None);
+        let _tools = ProbeRunner::new(tools_client.clone())
+            .suite(SuiteTier::Policy)
+            .with_tools(lookup_tool())
+            .run()
+            .await
+            .expect("caller tools");
+        let recorded = tools_client.recorded();
+        let lookups = lookup_requests(&recorded);
+        assert!(lookups.len() >= 2, "{}", lookups.len());
+        for rec in lookups {
+            assert_eq!(rec.request.cache, None);
+            assert!(rec.request.messages.iter().all(|msg| !msg.cache_breakpoint));
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_runner_short_retention_sets_request_cache() {
+        let cache = short_cache();
+        let all_client = SuiteClient::new(false, Vec::new(), None, None);
+        let _all = ProbeRunner::new(all_client.clone())
+            .suite(SuiteTier::All)
+            .prompt_cache(cache.clone())
+            .run()
+            .await
+            .expect("all");
+        let all_reqs = all_client.recorded();
+        assert_cache(&all_reqs, Some(cache.clone()));
+        for marker in [
+            "IMPORTANT CONTEXT LADDER MARKERS",
+            "Analyze the word",
+            "What is 2+2?",
+            "ZEPHYR-4829",
+            "You will receive tool results between turns",
+        ] {
+            assert!(count_text(&all_reqs, marker) >= 1, "{marker}");
+        }
+        assert!(all_reqs.iter().any(|rec| rec.kind == CallKind::Stream));
+        assert_eq!(
+            count_text(&all_reqs, "Call the appropriate tools in the right order"),
+            0
+        );
+        assert_eq!(count_text(&all_reqs, "9847"), 0);
+
+        let vision_client = SuiteClient::new(false, Vec::new(), None, Some(true));
+        let _vision = ProbeRunner::new(vision_client.clone())
+            .prompt_cache(cache.clone())
+            .suite(SuiteTier::Policy)
+            .run()
+            .await
+            .expect("vision");
+        let vision_reqs = vision_client.recorded();
+        assert_cache(&vision_reqs, Some(cache.clone()));
+        let vision = vision_reqs
+            .iter()
+            .find(|rec| message_text(&rec.request).contains("Look at the image"))
+            .expect("vision request");
+        assert!(has_image(&vision.request));
+        assert!(
+            vision
+                .request
+                .messages
+                .iter()
+                .all(|msg| !msg.cache_breakpoint)
+        );
+        assert!(count_text(&vision_reqs, "To call a tool, emit an XML block") >= 1);
+        assert_eq!(
+            count_text(
+                &vision_reqs,
+                "Call the appropriate tools in the right order"
+            ),
+            0
+        );
+        assert_eq!(count_text(&vision_reqs, "9847"), 0);
+
+        let tools_client = SuiteClient::new(true, Vec::new(), None, None);
+        let _tools = ProbeRunner::new(tools_client.clone())
+            .suite(SuiteTier::Policy)
+            .prompt_cache(cache.clone())
+            .with_tools(lookup_tool())
+            .run()
+            .await
+            .expect("caller tools");
+        let recorded = tools_client.recorded();
+        let lookups = lookup_requests(&recorded);
+        assert!(lookups.len() >= 2, "{}", lookups.len());
+        for rec in lookups {
+            assert_eq!(rec.request.cache, Some(cache.clone()));
+            assert!(rec.request.messages.iter().all(|msg| !msg.cache_breakpoint));
+        }
     }
 }

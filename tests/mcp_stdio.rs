@@ -35,6 +35,8 @@ fn sample() -> CapabilityProfile {
         max_score: 1.0,
         level,
         details: "test".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     let mut p = CapabilityProfile::unprobed("qwen2.5-coder", "ollama");
     p.tool_calling = pr("tool_calling", CapabilityLevel::Strong);
@@ -187,6 +189,8 @@ fn mcp_cached_weak_tools_is_not_error() {
         max_score: 1.0,
         level: CapabilityLevel::Weak,
         details: "test".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     profile.xml_tool_calling = ProbeResult {
         name: "xml_tool_calling".to_owned(),
@@ -194,6 +198,8 @@ fn mcp_cached_weak_tools_is_not_error() {
         max_score: 1.0,
         level: CapabilityLevel::Weak,
         details: "test".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     let mut cache = ProbeCache::default();
     cache.put(profile).expect("cache id");
@@ -316,6 +322,8 @@ fn mcp_policy_fallback_reports_all_row_suite() {
         max_score: 1.0,
         level: CapabilityLevel::Strong,
         details: "followed the system prompt".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     cache
         .put_with_suite(profile, SuiteTier::All, false, None)

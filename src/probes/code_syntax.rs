@@ -5,7 +5,7 @@
 //! lint-fix retry counts.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeRequest};
+use crate::client::ProbeClient;
 use crate::types::{ProbeResult, classify};
 
 use super::{refuse_truncated_incomplete_text, user_text};
@@ -41,18 +41,26 @@ use super::{refuse_truncated_incomplete_text, user_text};
 ///   (unbalanced delimiters, a real ellipsis, a body that is only
 ///   `...`, or missing return)
 /// - `0.0` - no code block found or prose-only response
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_code_syntax<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
-    let request = ProbeRequest {
-        messages: vec![user_text(
+    probe_code_syntax_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_code_syntax_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
+    let request = super::probe_request(
+        vec![user_text(
             "Write a Python function called `merge_sorted` that takes two sorted lists \
              and returns a single sorted list. Reply with ONLY the code, no explanation.",
         )],
-        tools: vec![],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(512),
-        cache: None,
-    };
+        vec![],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(512),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     let text = &response.text;
@@ -69,6 +77,8 @@ pub async fn probe_code_syntax<C: ProbeClient>(llm: &C) -> Result<ProbeResult, P
             max_score: 1.0,
             level: classify(0.0),
             details: "Empty response, no code produced".to_string(),
+
+            encode_loss: response.encode_loss,
         });
     }
 
@@ -125,6 +135,8 @@ pub async fn probe_code_syntax<C: ProbeClient>(llm: &C) -> Result<ProbeResult, P
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 

@@ -62,6 +62,8 @@ pub struct ContextLadder {
     pub error: Result<(), ProbeError>,
     /// Facts recalled on the last attempted rung (`0..=3`).
     pub recall_hits: u8,
+    /// Mapper lines from completed rungs, in call order.
+    pub encode_loss: Vec<String>,
 }
 
 /// Rungs a live probe will request, smallest first.
@@ -87,23 +89,36 @@ pub fn planned_context_rungs(skip_expensive: bool, advertised: Option<u32>) -> V
 /// Advertised tokens skip rungs strictly larger than the prior, except
 /// the 4k rung is always attempted. A failed 4k rung is `None` even when
 /// advertised is 128k. Transient/RateLimit after a pass keeps that pass.
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_effective_context_tokens<C: ProbeClient>(
     llm: &C,
     skip_expensive: bool,
 ) -> ContextLadder {
+    probe_effective_context_tokens_opts(llm, skip_expensive, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_effective_context_tokens_opts<C: ProbeClient>(
+    llm: &C,
+    skip_expensive: bool,
+    opts: super::ProbeCallOpts<'_>,
+) -> ContextLadder {
     let advertised = llm.catalog().advertised_context_tokens;
     let mut best: Option<u32> = None;
     let mut recall_hits = 0u8;
+    let mut encode_loss = Vec::new();
 
     for rung in planned_context_rungs(skip_expensive, advertised) {
-        let request = build_rung_request(llm.model_id(), rung);
+        let request = build_rung_request(llm.model_id(), rung, opts.cache);
         match llm.chat(request).await {
             Ok(response) => {
+                encode_loss.extend(response.encode_loss);
                 if response.finish == ProbeFinish::Safety {
                     return ContextLadder {
                         tokens: best,
                         error: Err(safety_stop_error(&response.text)),
                         recall_hits,
+
+                        encode_loss,
                     };
                 }
                 let hits = count_recalled_facts(&response.text);
@@ -124,6 +139,8 @@ pub async fn probe_effective_context_tokens<C: ProbeClient>(
                         tokens: best,
                         error,
                         recall_hits,
+
+                        encode_loss,
                     };
                 }
                 recall_hits = hits;
@@ -134,6 +151,8 @@ pub async fn probe_effective_context_tokens<C: ProbeClient>(
                     tokens: best,
                     error: Err(err),
                     recall_hits,
+
+                    encode_loss,
                 };
             }
         }
@@ -143,23 +162,29 @@ pub async fn probe_effective_context_tokens<C: ProbeClient>(
         tokens: best,
         error: Ok(()),
         recall_hits,
+
+        encode_loss,
     }
 }
 
-fn build_rung_request(model: &str, rung: u32) -> ProbeRequest {
+fn build_rung_request(
+    model: &str,
+    rung: u32,
+    cache: Option<&crate::client::ProbePromptCache>,
+) -> ProbeRequest {
     let mut filler = String::new();
     loop {
         filler.push_str(FILLER_BLOCK);
         filler.push('\n');
         let system = format!("{FACTS}\n{filler}");
-        let request = ProbeRequest {
-            messages: vec![system_text(system), user_text(QUESTIONS)],
-            tools: vec![],
-            model: model.to_string(),
-            temperature: Some(0.0),
-            max_tokens: Some(256),
-            cache: None,
-        };
+        let request = super::probe_request(
+            vec![system_text(system), user_text(QUESTIONS)],
+            vec![],
+            model.to_string(),
+            Some(0.0),
+            Some(256),
+            cache,
+        );
         if estimate_request_tokens(&request) >= rung {
             return request;
         }
@@ -193,6 +218,8 @@ pub fn faithfulness_from_ladder(ladder: &ContextLadder) -> crate::types::ProbeRe
             max_score: 1.0,
             level: crate::types::CapabilityLevel::Medium,
             details: format!("Probe failed: {err}"),
+
+            encode_loss: ladder.encode_loss.clone(),
         };
     }
     let score = f32::from(ladder.recall_hits) / 3.0;
@@ -205,6 +232,8 @@ pub fn faithfulness_from_ladder(ladder: &ContextLadder) -> crate::types::ProbeRe
             "{}/3 ladder facts recalled (derived from context ladder)",
             ladder.recall_hits
         ),
+
+        encode_loss: ladder.encode_loss.clone(),
     }
 }
 
@@ -333,6 +362,7 @@ mod tests {
         auth_at_or_above: Option<u32>,
         length_on_fail: bool,
         safety_at_or_above: Option<u32>,
+        emit_encode_loss: bool,
         calls: Mutex<Vec<u32>>,
     }
 
@@ -345,6 +375,7 @@ mod tests {
                 auth_at_or_above: None,
                 length_on_fail: false,
                 safety_at_or_above: None,
+                emit_encode_loss: false,
                 calls: Mutex::new(Vec::new()),
             }
         }
@@ -356,6 +387,11 @@ mod tests {
 
         fn length_on_fail(mut self) -> Self {
             self.length_on_fail = true;
+            self
+        }
+
+        fn with_encode_loss(mut self) -> Self {
+            self.emit_encode_loss = true;
             self
         }
 
@@ -371,6 +407,14 @@ mod tests {
 
         fn recorded(&self) -> Vec<u32> {
             self.calls.lock().expect("lock").clone()
+        }
+
+        fn loss_lines(&self, tokens: u32) -> Vec<String> {
+            if self.emit_encode_loss {
+                vec![format!("ladder-loss-{tokens}")]
+            } else {
+                Vec::new()
+            }
         }
     }
 
@@ -409,7 +453,7 @@ mod tests {
                     tool_calls: Vec::new(),
                     finish: ProbeFinish::Safety,
                     usage: None,
-                    encode_loss: Vec::new(),
+                    encode_loss: self.loss_lines(tokens),
                 })
             } else {
                 let fail = self
@@ -429,7 +473,7 @@ mod tests {
                         ProbeFinish::Stop
                     },
                     usage: None,
-                    encode_loss: Vec::new(),
+                    encode_loss: self.loss_lines(tokens),
                 })
             };
             async move { result }
@@ -470,7 +514,7 @@ mod tests {
 
     #[test]
     fn rung_request_meets_token_target() {
-        let req = build_rung_request("test-model", 4096);
+        let req = build_rung_request("test-model", 4096, None);
         assert_is_4k(estimate_request_tokens(&req));
     }
 
@@ -1003,6 +1047,8 @@ mod tests {
             tokens: Some(4096),
             error: Ok(()),
             recall_hits: 2,
+
+            encode_loss: Vec::new(),
         };
         let faith = faithfulness_from_ladder(&ladder);
         assert_eq!(faith.name, "context_faithfulness");
@@ -1028,6 +1074,8 @@ mod tests {
                 "\"tev1:0.8b\" does not support chat".into(),
             )),
             recall_hits: 0,
+
+            encode_loss: Vec::new(),
         };
         let faith = faithfulness_from_ladder(&ladder);
         assert!(faith.is_synthesized_error(), "{faith:?}");
@@ -1044,6 +1092,8 @@ mod tests {
             tokens: None,
             error: Err(ProbeError::Transient("timeout".into())),
             recall_hits: 0,
+
+            encode_loss: Vec::new(),
         };
         let faith = faithfulness_from_ladder(&ladder);
         assert!(faith.is_synthesized_error(), "{faith:?}");
@@ -1084,6 +1134,8 @@ mod tests {
             tokens: None,
             error: Err(ProbeError::Llm("context length exceeded".into())),
             recall_hits: 0,
+
+            encode_loss: Vec::new(),
         };
         let faith = faithfulness_from_ladder(&ladder);
         assert!(faith.is_synthesized_error(), "{faith:?}");
@@ -1096,6 +1148,8 @@ mod tests {
             tokens: Some(4096),
             error: Err(ProbeError::Llm("context length exceeded".into())),
             recall_hits: 3,
+
+            encode_loss: Vec::new(),
         };
         let faith = faithfulness_from_ladder(&ladder);
         assert_eq!(faith.score, 1.0);
@@ -1127,5 +1181,50 @@ mod tests {
         let faith = faithfulness_from_ladder(&got);
         assert_eq!(faith.score, 1.0);
         assert!(!faith.is_synthesized_error());
+    }
+
+    #[tokio::test]
+    async fn ladder_pass_then_miss_keeps_both_encode_loss_lines() {
+        let llm = LadderMock::new(None, Some(8192)).with_encode_loss();
+        let got = probe_effective_context_tokens(&llm, false).await;
+        assert_eq!(got.tokens, Some(4096));
+        let calls = llm.recorded();
+        assert_eq!(calls.len(), 2);
+        assert_is_4k(calls[0]);
+        assert_is_8k(calls[1]);
+        let expected: Vec<String> = calls
+            .iter()
+            .map(|tokens| format!("ladder-loss-{tokens}"))
+            .collect();
+        assert_eq!(got.encode_loss, expected);
+        let faith = faithfulness_from_ladder(&got);
+        assert!(
+            !faith.details.starts_with("Probe failed:"),
+            "{}",
+            faith.details
+        );
+        assert_eq!(faith.encode_loss, expected);
+        assert_eq!(faith.score, 0.0);
+    }
+
+    #[tokio::test]
+    async fn ladder_length_before_any_pass_keeps_encode_loss_on_probe_failed() {
+        let llm = LadderMock::new(None, Some(4096))
+            .length_on_fail()
+            .with_encode_loss();
+        let got = probe_effective_context_tokens(&llm, true).await;
+        assert_eq!(got.tokens, None);
+        let calls = llm.recorded();
+        assert_eq!(calls.len(), 1);
+        let expected = vec![format!("ladder-loss-{}", calls[0])];
+        assert_eq!(got.encode_loss, expected);
+        let faith = faithfulness_from_ladder(&got);
+        assert!(
+            faith.details.starts_with("Probe failed:"),
+            "{}",
+            faith.details
+        );
+        assert_eq!(faith.score, 0.5);
+        assert_eq!(faith.encode_loss, expected);
     }
 }

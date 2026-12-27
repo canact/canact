@@ -4,7 +4,7 @@
 //! reject (`32768 > 8192`). Do not generate a 4k-32k completion.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeRequest};
+use crate::client::ProbeClient;
 
 use super::user_text;
 
@@ -12,15 +12,23 @@ use super::user_text;
 pub const OVERSIZE_MAX_TOKENS: u32 = 32_768;
 
 /// Probe the provider output cap. `None` when unmeasured.
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_max_output_tokens<C: ProbeClient>(llm: &C) -> Result<Option<u32>, ProbeError> {
-    let request = ProbeRequest {
-        messages: vec![user_text("Reply with the single word ok.")],
-        tools: vec![],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(OVERSIZE_MAX_TOKENS),
-        cache: None,
-    };
+    probe_max_output_tokens_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_max_output_tokens_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<Option<u32>, ProbeError> {
+    let request = super::probe_request(
+        vec![user_text("Reply with the single word ok.")],
+        vec![],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(OVERSIZE_MAX_TOKENS),
+        opts.cache,
+    );
     match llm.chat(request).await {
         Ok(_) => Ok(None),
         Err(err @ ProbeError::Auth(_)) | Err(err @ ProbeError::NotFound(_)) => Err(err),

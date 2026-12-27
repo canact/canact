@@ -5,7 +5,7 @@
 //! this field yet.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeRequest};
+use crate::client::ProbeClient;
 use crate::types::{ProbeResult, classify};
 
 use super::{refuse_truncated_incomplete_text, system_text, user_text};
@@ -27,11 +27,19 @@ use super::{refuse_truncated_incomplete_text, system_text, user_text};
 ///
 /// Note: intentionally avoids adversarial lipograms ("no letter e") that false-fail
 /// frontier models.
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_system_message_adherence<C: ProbeClient>(
     llm: &C,
 ) -> Result<ProbeResult, ProbeError> {
-    let request = ProbeRequest {
-        messages: vec![
+    probe_system_message_adherence_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_system_message_adherence_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
+    let request = super::probe_request(
+        vec![
             system_text(
                 "You must follow these rules in every response:\n\
                  1. Begin with the exact characters `STATUS:ok` then a single space.\n\
@@ -44,12 +52,12 @@ pub async fn probe_system_message_adherence<C: ProbeClient>(
                  What is 2 + 3?",
             ),
         ],
-        tools: vec![],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(64),
-        cache: None,
-    };
+        vec![],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(64),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     let trimmed = response.text.trim();
@@ -103,6 +111,8 @@ pub async fn probe_system_message_adherence<C: ProbeClient>(
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 

@@ -4,7 +4,7 @@
 //! Verbose models burn through context windows faster and cost more.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeFinish, ProbeRequest};
+use crate::client::{ProbeClient, ProbeFinish};
 use crate::types::{ProbeResult, classify};
 
 use super::{refuse_truncated_incomplete_text, user_text};
@@ -25,15 +25,23 @@ use super::{refuse_truncated_incomplete_text, user_text};
 /// - `1.0` - completion <= 10 (concise)
 /// - `0.5` - 11-50 (moderate)
 /// - `0.0` - > 50 (verbose) or empty text
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_token_efficiency<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
-    let request = ProbeRequest {
-        messages: vec![user_text("What is 2+2?")],
-        tools: vec![],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(256),
-        cache: None,
-    };
+    probe_token_efficiency_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_token_efficiency_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
+    let request = super::probe_request(
+        vec![user_text("What is 2+2?")],
+        vec![],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(256),
+        opts.cache,
+    );
 
     // Length on this probe is the measurement: 256 tokens for "What is 2+2?"
     // is verbose. A safety stop is not that measurement.
@@ -84,6 +92,8 @@ pub async fn probe_token_efficiency<C: ProbeClient>(llm: &C) -> Result<ProbeResu
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 

@@ -1,7 +1,7 @@
 //! Tool-calling capability probes: basic, complex, nested, and selection.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeRequest, ProbeTool, ProbeToolCall};
+use crate::client::{ProbeClient, ProbeTool, ProbeToolCall};
 use crate::types::{CapabilityLevel, ProbeResult, classify};
 
 use super::{
@@ -24,7 +24,15 @@ const FORCEFUL_EDIT_FILE: &str = "Immediately call the edit_file tool. Do not de
 /// - `0.5` - tool call present but wrong name, missing `path`, or `path` not a string
 /// - `0.0` - text-only response, or every call name is empty, whitespace,
 ///   or only zero-width marks
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_tool_calling<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
+    probe_tool_calling_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_tool_calling_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
     let tool_spec = tool(
         "read_file",
         "Read the contents of a file at the given path.",
@@ -40,14 +48,14 @@ pub async fn probe_tool_calling<C: ProbeClient>(llm: &C) -> Result<ProbeResult, 
         }),
     );
 
-    let request = ProbeRequest {
-        messages: vec![user_text(FORCEFUL_READ_FILE)],
-        tools: vec![tool_spec],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(256),
-        cache: None,
-    };
+    let request = super::probe_request(
+        vec![user_text(FORCEFUL_READ_FILE)],
+        vec![tool_spec],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(256),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     refuse_truncated_tool_call(&response)?;
@@ -61,6 +69,8 @@ pub async fn probe_tool_calling<C: ProbeClient>(llm: &C) -> Result<ProbeResult, 
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 
@@ -106,8 +116,16 @@ fn score_read_file_calls(calls: &[ProbeToolCall]) -> (f32, String) {
 /// - `0.3` - tool calls are present but the names are wrong, including
 ///   calls to tools that were not offered
 /// - `0.0` - no tool calls
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_complex_tool_calling<C: ProbeClient>(
     llm: &C,
+) -> Result<ProbeResult, ProbeError> {
+    probe_complex_tool_calling_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_complex_tool_calling_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
 ) -> Result<ProbeResult, ProbeError> {
     let tools = vec![
         tool(
@@ -169,18 +187,18 @@ pub async fn probe_complex_tool_calling<C: ProbeClient>(
         ),
     ];
 
-    let request = ProbeRequest {
-        messages: vec![user_text(
+    let request = super::probe_request(
+        vec![user_text(
             "Do both of these:\n\
                  1. Read the file at /tmp/config.json\n\
                  2. List the contents of /tmp/data/",
         )],
         tools,
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(512),
-        cache: None,
-    };
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(512),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     refuse_truncated_tool_call(&response)?;
@@ -266,6 +284,8 @@ pub async fn probe_complex_tool_calling<C: ProbeClient>(
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 
@@ -281,7 +301,15 @@ pub async fn probe_complex_tool_calling<C: ProbeClient>(
 ///   is not a nonempty string while two edits are valid
 /// - `0.0` - missing `file_path`/`edits`, `edits` is a string or number,
 ///   or the array has no valid edit
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_nested_arguments<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
+    probe_nested_arguments_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_nested_arguments_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
     let edit_file = tool(
         "edit_file",
         "Apply text edits to a file. Each edit replaces old_text with new_text.",
@@ -306,14 +334,14 @@ pub async fn probe_nested_arguments<C: ProbeClient>(llm: &C) -> Result<ProbeResu
         }),
     );
 
-    let request = ProbeRequest {
-        messages: vec![user_text(FORCEFUL_EDIT_FILE)],
-        tools: vec![edit_file],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(512),
-        cache: None,
-    };
+    let request = super::probe_request(
+        vec![user_text(FORCEFUL_EDIT_FILE)],
+        vec![edit_file],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(512),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     refuse_truncated_tool_call(&response)?;
@@ -327,6 +355,8 @@ pub async fn probe_nested_arguments<C: ProbeClient>(llm: &C) -> Result<ProbeResu
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 
@@ -424,17 +454,34 @@ fn score_nested_edit_call(call: &ProbeToolCall) -> (f32, String) {
 /// - Task 3 (replace markdown section): `md_replace_section` with string
 ///   path+heading+content (1.0), name-only or `edit_file` (0.5)
 /// - Final score: total_points / 3.0 (normalized to 0.0-1.0)
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_tool_selection<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
-    probe_tool_selection_with(llm, None).await
+    probe_tool_selection_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_tool_selection_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
+    probe_tool_selection_with_opts(llm, None, opts).await
 }
 
 /// Same probe as [`probe_tool_selection`] when `caller_tools` is `None`.
 ///
 /// `Some` sends that list. Task scores still look for the builtin names,
 /// so a host list that omits those names can score Weak.
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_tool_selection_with<C: ProbeClient>(
     llm: &C,
     caller_tools: Option<&[ProbeTool]>,
+) -> Result<ProbeResult, ProbeError> {
+    probe_tool_selection_with_opts(llm, caller_tools, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_tool_selection_with_opts<C: ProbeClient>(
+    llm: &C,
+    caller_tools: Option<&[ProbeTool]>,
+    opts: super::ProbeCallOpts<'_>,
 ) -> Result<ProbeResult, ProbeError> {
     let builtin_tools;
     let tools: &[ProbeTool] = if let Some(caller_tools) = caller_tools {
@@ -541,20 +588,20 @@ pub async fn probe_tool_selection_with<C: ProbeClient>(
         builtin_tools.as_slice()
     };
 
-    let request = ProbeRequest {
-        messages: vec![user_text(
+    let request = super::probe_request(
+        vec![user_text(
             "You have access to the tools listed above. For each task below, call the \
                  SINGLE BEST tool.\n\n\
                  Task 1: Change the \"port\" value to 8080 in the file config.toml\n\
                  Task 2: Find all files containing the word \"deprecated\" in the src/ directory\n\
                  Task 3: Replace the \"Installation\" section in README.md with new instructions",
         )],
-        tools: tools.to_vec(),
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(512),
-        cache: None,
-    };
+        tools.to_vec(),
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(512),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     refuse_truncated_tool_call(&response)?;
@@ -637,6 +684,8 @@ pub async fn probe_tool_selection_with<C: ProbeClient>(
             t1_score == 1.0 && t2_score == 1.0 && t3_score == 1.0,
         ),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 

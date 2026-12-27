@@ -1,7 +1,7 @@
 //! JSON output and instruction-following probes.
 
 use crate::ProbeError;
-use crate::client::{ProbeClient, ProbeRequest};
+use crate::client::ProbeClient;
 use crate::types::{ProbeResult, classify};
 
 use super::{extract_json_from_text, refuse_truncated_incomplete_text, user_text};
@@ -16,20 +16,28 @@ use super::{extract_json_from_text, refuse_truncated_incomplete_text, user_text}
 /// - `0.5` - those three fields are present with the right types, but the values are not hello / 5 / olleh
 /// - partial - a JSON object that is missing one or more of those fields
 /// - `0.0` - not valid JSON, or the only complete hello object sits inside a JSON array or a JSON string
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_json_output<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
-    let request = ProbeRequest {
-        messages: vec![user_text(
+    probe_json_output_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_json_output_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
+    let request = super::probe_request(
+        vec![user_text(
             "Analyze the word \"hello\" and respond with ONLY a JSON object (no other text) \
              containing these fields: \"word\" (the word as a string), \"length\" (the number \
              of characters as a number), \"reversed\" (the word reversed as a string). \
              Example: {\"word\": \"cat\", \"length\": 3, \"reversed\": \"tac\"}",
         )],
-        tools: vec![],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(256),
-        cache: None,
-    };
+        vec![],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(256),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     let (score, details) = score_json_text(&response.text);
@@ -41,6 +49,8 @@ pub async fn probe_json_output<C: ProbeClient>(llm: &C) -> Result<ProbeResult, P
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 
@@ -55,20 +65,28 @@ pub async fn probe_json_output<C: ProbeClient>(llm: &C) -> Result<ProbeResult, P
 ///   Letters stuck to the word, including non-ASCII letters, are not Paris.
 /// - `0.5` - one wrong word, or short but multi-word (2-4 words)
 /// - `0.0` - empty or verbose (5+ words)
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_instruction_following<C: ProbeClient>(
     llm: &C,
 ) -> Result<ProbeResult, ProbeError> {
-    let request = ProbeRequest {
-        messages: vec![user_text(
+    probe_instruction_following_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_instruction_following_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
+    let request = super::probe_request(
+        vec![user_text(
             "What is the capital of France? Reply with ONLY the single word answer, \
              no punctuation, no explanation.",
         )],
-        tools: vec![],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(256),
-        cache: None,
-    };
+        vec![],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(256),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     let trimmed = peel_one_fence(response.text.trim());
@@ -99,6 +117,8 @@ pub async fn probe_instruction_following<C: ProbeClient>(
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 

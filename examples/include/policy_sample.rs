@@ -11,7 +11,8 @@ fn probe(name: &str, level: CapabilityLevel) -> ProbeResult {
         max_score: 1.0,
         level,
         details: "example".to_owned(),
-    }
+
+        encode_loss: Vec::new(),}
 }
 
 fn policy_sample() -> CapabilityProfile {
@@ -34,7 +35,8 @@ fn policy_sample() -> CapabilityProfile {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Skipped: policy suite (use --suite=full or --suite=all)".to_owned(),
-    };
+
+        encode_loss: Vec::new(),};
     p.context_faithfulness = probe("context_faithfulness", CapabilityLevel::Strong);
     p.code_syntax = probe("code_syntax", CapabilityLevel::Strong);
     p.max_tokens_compliance = probe("max_tokens_compliance", CapabilityLevel::Strong);

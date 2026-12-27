@@ -1661,6 +1661,8 @@ mod tests {
             max_score: 1.0,
             level,
             details: "done".to_owned(),
+
+            encode_loss: Vec::new(),
         };
     }
 

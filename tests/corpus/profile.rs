@@ -15,6 +15,8 @@ fn make_probe(name: &str, level: CapabilityLevel) -> ProbeResult {
         max_score: 1.0,
         level,
         details: "test".to_string(),
+
+        encode_loss: Vec::new(),
     }
 }
 
@@ -178,6 +180,8 @@ fn human_table_overall_omits_an_unprobed_instruction_row() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Not probed (cached before this probe existed)".to_string(),
+
+        encode_loss: Vec::new(),
     };
     assert_eq!(profile.overall_level(), CapabilityLevel::Strong);
     let table = profile.format_human_table(false);
@@ -208,6 +212,8 @@ fn human_table_overall_names_a_failed_json_probe() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Probe failed: timeout".to_string(),
+
+        encode_loss: Vec::new(),
     };
     assert_eq!(profile.overall_level(), CapabilityLevel::Strong);
     let table = profile.format_human_table(false);
@@ -300,6 +306,8 @@ fn transient_json_does_not_collapse_overall_or_force_repair() {
         details: "Probe failed: transient error: Upstream error from Nvidia: \
                   Service temporarily overloaded"
             .to_string(),
+
+        encode_loss: Vec::new(),
     };
     assert_eq!(profile.overall_level(), CapabilityLevel::Strong);
     assert!(!profile.needs_json_repair());
@@ -319,6 +327,8 @@ fn skipped_json_does_not_collapse_overall_or_force_repair() {
         max_score: 1.0,
         level: CapabilityLevel::Weak,
         details: "Skipped: expensive probe".to_string(),
+
+        encode_loss: Vec::new(),
     };
     assert_eq!(profile.overall_level(), CapabilityLevel::Strong);
     assert!(!profile.needs_json_repair());
@@ -387,6 +397,8 @@ fn synthesized_medium_does_not_open_host_policy() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Probe failed: timeout".to_string(),
+
+        encode_loss: Vec::new(),
     };
     profile.unified_diff = ProbeResult {
         name: "unified_diff".to_string(),
@@ -394,6 +406,8 @@ fn synthesized_medium_does_not_open_host_policy() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Probe failed: timeout".to_string(),
+
+        encode_loss: Vec::new(),
     };
     profile.tool_calling = ProbeResult {
         name: "tool_calling".to_string(),
@@ -401,6 +415,8 @@ fn synthesized_medium_does_not_open_host_policy() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Probe failed: timeout".to_string(),
+
+        encode_loss: Vec::new(),
     };
     profile.search_replace = make_probe("search_replace", CapabilityLevel::Weak);
     profile.tool_selection = ProbeResult {
@@ -409,6 +425,8 @@ fn synthesized_medium_does_not_open_host_policy() {
         max_score: 1.0,
         level: CapabilityLevel::Strong,
         details: "Probe failed: timeout".to_string(),
+
+        encode_loss: Vec::new(),
     };
     profile.json_output = ProbeResult {
         name: "json_output".to_string(),
@@ -416,6 +434,8 @@ fn synthesized_medium_does_not_open_host_policy() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Probe failed: 429".to_string(),
+
+        encode_loss: Vec::new(),
     };
     assert!(!profile.supports_vision());
     assert!(
@@ -452,6 +472,8 @@ fn can_use_tools_false_when_xml_is_transient_medium() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Probe failed: timeout".to_string(),
+
+        encode_loss: Vec::new(),
     };
     assert!(!profile.can_use_tools());
     assert!(
@@ -556,6 +578,8 @@ fn max_tools_20_for_033_medium_tool_selection() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "1 tool call(s): task1=0.5, task2=0, task3=0.5".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     assert_eq!(
         profile.max_tools(),
@@ -588,6 +612,8 @@ fn max_tools_10_when_tool_selection_skipped() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Skipped: constructed".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     assert_max_tools_status(&profile, "skipped");
 }
@@ -605,6 +631,8 @@ fn max_tools_10_when_tool_selection_unprobed() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Not probed (cached before this probe existed)".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     assert_max_tools_status(&profile, "unprobed");
 }
@@ -622,6 +650,8 @@ fn max_tools_10_when_tool_selection_errors() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Probe failed: timeout".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     assert_max_tools_status(&profile, "error");
 }
@@ -678,6 +708,8 @@ fn old_cache_without_edit_fields_deserializes() {
     let profile: CapabilityProfile = serde_json::from_str(old_json).unwrap();
     assert_eq!(profile.search_replace.level, CapabilityLevel::Medium);
     assert_eq!(profile.unified_diff.level, CapabilityLevel::Medium);
+    assert!(profile.tool_calling.encode_loss.is_empty());
+    assert_eq!(profile.tool_calling.score, 1.0);
 }
 
 #[test]
@@ -725,6 +757,8 @@ fn one_shot_tool_plan_deserializes_from_legacy_multi_step_key() {
         max_score: 1.0,
         level: CapabilityLevel::Weak,
         details: "legacy".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     let mut value = serde_json::to_value(&profile).expect("serialize");
     let obj = value.as_object_mut().expect("object");
@@ -1030,6 +1064,8 @@ fn human_table_vision_summary_not_probed_when_skipped() {
         max_score: 1.0,
         level: CapabilityLevel::Weak,
         details: "Skipped: vision not requested".to_string(),
+
+        encode_loss: Vec::new(),
     };
     let table = profile.format_human_table(false);
     let summary = table.split("Overall:").nth(1).unwrap_or("");
@@ -1148,6 +1184,8 @@ fn human_table_omits_constraint_placement_when_unprobed_or_skipped() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Not probed (cached before this probe existed)".to_string(),
+
+        encode_loss: Vec::new(),
     };
     let table = profile.format_human_table(false);
     assert!(
@@ -1161,6 +1199,8 @@ fn human_table_omits_constraint_placement_when_unprobed_or_skipped() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Skipped: diagnostic suite (use --suite=all)".to_string(),
+
+        encode_loss: Vec::new(),
     };
     let table = profile.format_human_table(false);
     assert!(
@@ -1180,6 +1220,8 @@ fn cheap_skip_probe(name: &str) -> ProbeResult {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: EXPENSIVE_SKIP.to_string(),
+
+        encode_loss: Vec::new(),
     }
 }
 
@@ -1216,6 +1258,8 @@ fn is_skipped_matches_skipped_prefix_only() {
         max_score: 1.0,
         level: CapabilityLevel::Strong,
         details: XML_INFERRED.to_string(),
+
+        encode_loss: Vec::new(),
     };
     assert!(!xml.is_skipped());
     let failed = ProbeResult {
@@ -1224,6 +1268,8 @@ fn is_skipped_matches_skipped_prefix_only() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Probe failed: timeout".to_string(),
+
+        encode_loss: Vec::new(),
     };
     assert!(!failed.is_skipped());
 }
@@ -1267,6 +1313,8 @@ fn xml_inferred_strong_is_not_skipped() {
         max_score: 1.0,
         level: CapabilityLevel::Strong,
         details: XML_INFERRED.to_string(),
+
+        encode_loss: Vec::new(),
     };
     assert_eq!(
         profile.dimension_level("xml_tool_calling"),
@@ -1302,6 +1350,8 @@ fn unprobed_default_envelope_status_is_unprobed() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Not probed (cached before this probe existed)".to_string(),
+
+        encode_loss: Vec::new(),
     };
     let value = profile.host_policy_envelope();
     assert_eq!(value["probes"]["vision"]["status"], "unprobed");
@@ -1320,6 +1370,8 @@ fn synthesized_error_envelope_status_is_error() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Probe failed: timeout".to_string(),
+
+        encode_loss: Vec::new(),
     };
     let value = profile.host_policy_envelope();
     assert_eq!(value["probes"]["toolCalling"]["status"], "error");
@@ -1546,6 +1598,8 @@ fn cheap_sample_envelope_matches_policy_suite() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Skipped: policy suite (use --suite=full or --suite=all)".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     let envelope = profile.host_policy_envelope_with(HostPolicyMeta::for_suite(
         true,

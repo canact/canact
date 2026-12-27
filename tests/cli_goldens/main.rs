@@ -316,6 +316,8 @@ fn cached_profile(tool: CapabilityLevel, xml: CapabilityLevel) -> CapabilityProf
         max_score: 1.0,
         level,
         details: "test".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     let mut p = CapabilityProfile::unprobed("weak-tools", "test");
     p.tool_calling = pr("tool_calling", tool);
@@ -677,6 +679,8 @@ fn probe_json_all_suite_emits_constraint_placement() {
         max_score: 1.0,
         level: CapabilityLevel::Weak,
         details: "ignored the system prompt".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     cache
         .put_with_suite(profile, SuiteTier::All, false, None)
@@ -727,6 +731,8 @@ fn probe_json_policy_fallback_reports_all_row_suite() {
         max_score: 1.0,
         level: CapabilityLevel::Strong,
         details: "followed the system prompt".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     cache
         .put_with_suite(profile, SuiteTier::All, false, None)
@@ -1958,6 +1964,8 @@ fn matrix_policy_row_skips_unmeasured_output_and_placement() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Skipped: diagnostic suite (use --suite=all)".into(),
+
+        encode_loss: Vec::new(),
     };
     let mut cache = ProbeCache::default();
     cache
@@ -1999,6 +2007,8 @@ fn matrix_full_row_omitted_output_cap_is_fail() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Skipped: diagnostic suite (use --suite=all)".into(),
+
+        encode_loss: Vec::new(),
     };
     let mut cache = ProbeCache::default();
     cache

@@ -11,6 +11,8 @@ fn sample_profile() -> CapabilityProfile {
         max_score: 1.0,
         level: classify(0.9),
         details: "test".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     let mut p = CapabilityProfile::unprobed("m", "p");
     p.tool_calling = pr("tool_calling");
@@ -277,6 +279,8 @@ fn find_profile_with_cost_and_advertised_reports_all_suite() {
         max_score: 1.0,
         level: CapabilityLevel::Strong,
         details: "followed the system prompt".into(),
+
+        encode_loss: Vec::new(),
     };
     cache
         .put_with_suite(profile, SuiteTier::All, false, None)
@@ -939,6 +943,8 @@ fn load_migrates_stale_no_tools_v7_to_weak_and_persists() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Probe failed: LLM error: does not support tools".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     profile.tool_calling = stale("tool_calling");
     profile.one_shot_tool_plan = stale("one_shot_tool_plan");
@@ -1088,6 +1094,8 @@ fn load_keeps_migrated_profile_when_save_fails() {
         max_score: 1.0,
         level: CapabilityLevel::Medium,
         details: "Probe failed: LLM error: does not support tools".to_owned(),
+
+        encode_loss: Vec::new(),
     };
     let mut cache = ProbeCache::default();
     cache.put(profile).expect("cache id");

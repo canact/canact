@@ -1,9 +1,7 @@
 //! Vision capability probe.
 
 use crate::ProbeError;
-use crate::client::{
-    ProbeClient, ProbeContent, ProbeContentPart, ProbeMessage, ProbeRequest, ProbeRole,
-};
+use crate::client::{ProbeClient, ProbeContent, ProbeContentPart, ProbeMessage, ProbeRole};
 use crate::types::{ProbeResult, classify};
 
 use super::refuse_truncated_incomplete_text;
@@ -40,9 +38,17 @@ them, or the single word NONE if you cannot. No other words.";
 ///
 /// Note: vision probes are more expensive than text probes due to image
 /// token costs. The cache prevents repeated probing.
+#[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_vision<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
-    let request = ProbeRequest {
-        messages: vec![ProbeMessage {
+    probe_vision_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_vision_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
+    let request = super::probe_request(
+        vec![ProbeMessage {
             role: ProbeRole::User,
             content: ProbeContent::Parts(vec![
                 ProbeContentPart::Text {
@@ -57,12 +63,12 @@ pub async fn probe_vision<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeE
             tool_call_id: None,
             cache_breakpoint: false,
         }],
-        tools: vec![],
-        model: llm.model_id().to_string(),
-        temperature: Some(0.0),
-        max_tokens: Some(256),
-        cache: None,
-    };
+        vec![],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(256),
+        opts.cache,
+    );
 
     let response = llm.chat(request).await?;
     let text = response.text;
@@ -159,6 +165,8 @@ pub async fn probe_vision<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeE
         max_score: 1.0,
         level: classify(score),
         details,
+
+        encode_loss: response.encode_loss,
     })
 }
 
