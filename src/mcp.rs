@@ -1231,7 +1231,7 @@ mod tests {
             "provider is empty"
         );
         let absent = json!({"model": "llama3"});
-        assert!(super::reject_blank_mcp_provider(&absent).is_ok());
+        assert_eq!(super::reject_blank_mcp_provider(&absent), Ok(()));
     }
 
     #[test]

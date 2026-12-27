@@ -87,14 +87,22 @@ mod tests {
     #[test]
     fn control_character_message_rejects_newline_and_nul() {
         assert_eq!(control_character_message("model", "llama3.2:3b"), None);
-        assert!(
-            control_character_message("model", "llama\n3")
-                .unwrap()
-                .contains("model")
+        assert_eq!(
+            control_character_message("model", "llama\n3"),
+            Some("model must not contain a control character or line separator".to_owned())
         );
-        assert!(control_character_message("provider", "ollama\0").is_some());
-        assert!(control_character_message("model", "llama\u{2028}3").is_some());
-        assert!(control_character_message("provider", "ollama\u{2029}x").is_some());
+        assert_eq!(
+            control_character_message("provider", "ollama\0"),
+            Some("provider must not contain a control character or line separator".to_owned())
+        );
+        assert_eq!(
+            control_character_message("model", "llama\u{2028}3"),
+            Some("model must not contain a control character or line separator".to_owned())
+        );
+        assert_eq!(
+            control_character_message("provider", "ollama\u{2029}x"),
+            Some("provider must not contain a control character or line separator".to_owned())
+        );
         assert_eq!(control_character_message("model", "  gpt-4o  "), None);
     }
 }
