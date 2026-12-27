@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cache::ProbeCache;
+use crate::text::replace_control_characters;
 use crate::types::{CapabilityLevel, CapabilityProfile, EditFormatRecommendation, SuiteTier};
 
 /// One plumbing cell. Not a rank.
@@ -82,8 +83,8 @@ impl PlumbingRow {
     /// Score one profile with the cache-row suite (policy / full / all).
     pub fn from_profile_with_suite(profile: &CapabilityProfile, suite: Option<SuiteTier>) -> Self {
         Self {
-            model: profile.model_id.clone(),
-            provider: profile.provider.clone(),
+            model: replace_control_characters(&profile.model_id),
+            provider: replace_control_characters(&profile.provider),
             native_tools: measured_medium_pass(&profile.tool_calling),
             xml_fallback: xml_cell(profile),
             streaming_tool_calls: measured_medium_pass(&profile.streaming_tool_calls),
@@ -260,6 +261,21 @@ mod tests {
         p.effective_context_tokens = Some(8192);
         p.probed_context_floor = Some(8192);
         p
+    }
+
+    #[test]
+    fn line_separator_model_id_prints_as_question_mark() {
+        let profile = CapabilityProfile::unprobed("\u{2028}", "\u{2029}");
+        let row = PlumbingRow::from_profile(&profile);
+        assert_eq!(row.model, "?");
+        assert_eq!(row.provider, "?");
+        assert!(!row.model.contains('\u{2028}'));
+        let via_suite = PlumbingRow::from_profile_with_suite(&profile, Some(SuiteTier::Policy));
+        assert_eq!(via_suite.model, "?");
+        assert_eq!(via_suite.provider, "?");
+        let json = serde_json::to_string(&row).expect("row json");
+        assert!(!json.contains('\u{2028}'), "{json:?}");
+        assert!(!json.contains('\u{2029}'), "{json:?}");
     }
 
     #[test]

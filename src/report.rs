@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use crate::text::replace_control_characters;
 use crate::types::{CORE_DIMENSION_NAMES, CapabilityProfile, ConstraintPlacement, DIMENSION_NAMES};
 
 impl CapabilityProfile {
@@ -247,7 +248,7 @@ pub fn missing_model_message<S: AsRef<str>>(ids: &[S]) -> String {
         if i > 0 {
             msg.push_str(", ");
         }
-        msg.push_str(id.as_ref());
+        msg.push_str(&replace_control_characters(id.as_ref()));
     }
     msg.push(')');
     msg
@@ -422,5 +423,20 @@ mod tests {
         let table = profile.format_human_table(false);
         let edit = line_with_prefix(&table, "Edit format (probe ladder):");
         assert!(edit.contains("SearchReplace"), "{edit}");
+    }
+
+    #[test]
+    fn missing_model_message_replaces_line_breaks_in_ids() {
+        let newline = super::missing_model_message(&["alpha", "\n"]);
+        assert!(newline.contains('?'), "{newline:?}");
+        assert!(newline.contains("alpha"), "{newline:?}");
+        assert!(!newline.contains('\n'), "{newline:?}");
+        assert_eq!(newline.lines().count(), 1, "{newline:?}");
+
+        let sep = super::missing_model_message(&["alpha", "\u{2028}"]);
+        assert!(sep.contains('?'), "{sep:?}");
+        assert!(sep.contains("alpha"), "{sep:?}");
+        assert!(!sep.contains('\u{2028}'), "{sep:?}");
+        assert!(!sep.contains('\n'), "{sep:?}");
     }
 }

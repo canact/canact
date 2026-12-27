@@ -11,8 +11,8 @@ use canact::{
     invalid_explicit_base_url, is_bedrock_provider_label, is_groq_provider_label, list_models,
     looks_cheap, missing_cloud_key_message, missing_model_message, planned_context_rungs,
     planned_probe_names, present_base_url, present_secret, probe_endpoint_without_key,
-    probe_tools_digest, redact_base_url, refuse_cloud_without_key, resolve_api_key_from,
-    resolve_host_catalog, run_mcp_stdio_with, shipped_profile_base_conflict,
+    probe_tools_digest, redact_base_url, refuse_cloud_without_key, replace_control_characters,
+    resolve_api_key_from, resolve_host_catalog, run_mcp_stdio_with, shipped_profile_base_conflict,
     should_load_claude_code_login, should_load_xai_oauth, with_route_error_label,
     xai_oauth_access_token,
 };
@@ -360,6 +360,7 @@ async fn run_probe(args: ProbeArgs) -> Result<(), u8> {
             vision,
             args.advertised_context,
             caller_tools.as_deref(),
+            args.no_vision,
         ) {
             return emit_profile(
                 &profile,
@@ -402,6 +403,7 @@ async fn run_probe(args: ProbeArgs) -> Result<(), u8> {
             vision,
             advertised,
             caller_tools.as_deref(),
+            args.no_vision,
         )
     {
         return emit_profile(
@@ -620,16 +622,7 @@ fn run_cache_list(args: CacheListArgs) -> Result<(), u8> {
 }
 
 fn one_field(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| {
-            if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
-                '?'
-            } else {
-                c
-            }
-        })
-        .collect()
+    replace_control_characters(value)
 }
 
 fn format_cache_list_line(row: &CacheListRow) -> String {
@@ -1046,6 +1039,7 @@ fn vision_catalog_flag(args: &ProbeArgs) -> Option<bool> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cached_probe(
     cache: &ProbeCache,
     model: &str,
@@ -1054,13 +1048,17 @@ fn cached_probe(
     vision: bool,
     advertised: Option<u32>,
     tools: Option<&[ProbeTool]>,
+    explicit_no_vision: bool,
 ) -> Option<(CapabilityProfile, SuiteTier, Option<u32>)> {
     if let Some(profile) =
         cache.get_with_suite_tools(model, provider, suite, vision, advertised, tools)
     {
         return Some((profile.clone(), suite, advertised));
     }
-    if tools.is_some() || !matches!(suite, SuiteTier::Policy) || vision {
+    // `--no-vision` must not reuse a row stored with the vision knob on.
+    // The exact lookup above still hits a novision row. Omitting the flag
+    // keeps this fallback, which does not filter vision.
+    if explicit_no_vision || tools.is_some() || !matches!(suite, SuiteTier::Policy) || vision {
         return None;
     }
     cache
@@ -1216,7 +1214,7 @@ fn expand_tilde(path: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{cli_explicit_base_url, expand_tilde, format_cache_list_line};
-    use canact::{CacheListRow, SuiteTier};
+    use canact::{CacheListRow, CapabilityProfile, ProbeCache, SuiteTier};
 
     #[test]
     fn cache_list_line_keeps_one_row_when_model_has_a_newline() {
@@ -1858,5 +1856,65 @@ mod tests {
         let flagged = canact::host_hints_from_listed(Some(4_096), Some(false), &row);
         assert_eq!(flagged.advertised_context_tokens, Some(4_096));
         assert_eq!(flagged.supports_vision, Some(false));
+    }
+
+    #[test]
+    fn cached_probe_explicit_no_vision_skips_vision_row_fallback() {
+        let mut cache = ProbeCache::default();
+        let mut vision_on = CapabilityProfile::unprobed("m", "ollama");
+        vision_on.probed_at = 11;
+        cache
+            .put_with_suite(vision_on, SuiteTier::Policy, true, None)
+            .expect("store vision");
+
+        assert!(
+            super::cached_probe(
+                &cache,
+                "m",
+                "ollama",
+                SuiteTier::Policy,
+                false,
+                None,
+                None,
+                true,
+            )
+            .is_none(),
+            "explicit --no-vision must not reuse a vision row"
+        );
+
+        let (profile, suite, advertised) = super::cached_probe(
+            &cache,
+            "m",
+            "ollama",
+            SuiteTier::Policy,
+            false,
+            None,
+            None,
+            false,
+        )
+        .expect("omitted vision flags still fall back");
+        assert_eq!(profile.probed_at, 11);
+        assert_eq!(suite, SuiteTier::Policy);
+        assert_eq!(advertised, None);
+
+        let mut vision_off = CapabilityProfile::unprobed("m", "ollama");
+        vision_off.probed_at = 22;
+        cache
+            .put_with_suite(vision_off, SuiteTier::Policy, false, None)
+            .expect("store novision");
+        let (profile, suite, advertised) = super::cached_probe(
+            &cache,
+            "m",
+            "ollama",
+            SuiteTier::Policy,
+            false,
+            None,
+            None,
+            true,
+        )
+        .expect("exact novision lookup still hits");
+        assert_eq!(profile.probed_at, 22);
+        assert_eq!(suite, SuiteTier::Policy);
+        assert_eq!(advertised, None);
     }
 }

@@ -340,7 +340,7 @@ async fn probe_model_with_route(
         }
         if caller_tools.is_none()
             && matches!(suite, SuiteTier::Policy)
-            && !vision
+            && cost_row_fallback_allowed(vision_flag, vision)
             && let Some((profile, hit_suite)) =
                 cache.find_profile_with_cost_and_advertised(&model, &provider, advertised)
         {
@@ -386,7 +386,7 @@ async fn probe_model_with_route(
         }
         if caller_tools.is_none()
             && matches!(suite, SuiteTier::Policy)
-            && !vision
+            && cost_row_fallback_allowed(vision_flag, vision)
             && let Some((profile, hit_suite)) =
                 cache.find_profile_with_cost_and_advertised(&model, &provider, advertised)
         {
@@ -485,6 +485,12 @@ fn trim_api_key_env(raw: Option<&str>) -> Option<&str> {
 
 fn mcp_present_base_url(args: &Value) -> Option<&str> {
     present_base_url(args.get("base_url").and_then(Value::as_str))
+}
+
+// The cost fallback does not filter vision. Explicit `vision: false` must
+// miss. Omitting the field still falls back when the resolved vision bit is off.
+fn cost_row_fallback_allowed(vision_flag: Option<bool>, vision: bool) -> bool {
+    vision_flag != Some(false) && !vision
 }
 
 fn reject_invalid_explicit_base_urls(
@@ -1231,7 +1237,7 @@ mod tests {
             "provider is empty"
         );
         let absent = json!({"model": "llama3"});
-        assert!(super::reject_blank_mcp_provider(&absent).is_ok());
+        assert_eq!(super::reject_blank_mcp_provider(&absent), Ok(()));
     }
 
     #[test]
@@ -1737,6 +1743,22 @@ mod tests {
             assert_eq!(envelope["fromCache"], true, "probe envelope");
             assert_eq!(envelope["effectiveContextTokens"], 4242, "probe envelope");
         }
+    }
+
+    #[test]
+    fn mcp_explicit_vision_false_skips_cost_row_fallback() {
+        assert!(
+            !cost_row_fallback_allowed(Some(false), false),
+            "vision: false must not reuse an unfiltered cost row"
+        );
+        assert!(
+            cost_row_fallback_allowed(None, false),
+            "omitted vision still falls back when the vision bit is false"
+        );
+        assert!(
+            !cost_row_fallback_allowed(Some(true), true),
+            "vision true must not take the unfiltered cost fallback"
+        );
     }
 
     #[tokio::test]
