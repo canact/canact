@@ -168,6 +168,18 @@ and `needs_json_repair()` on the profile. `ProbeError::Auth` aborts
 the suite. Do not persist a Transient run. `ProbeCache` writes the
 on-disk `probes.json` file.
 
+A new request field reaches `ProbeClient::chat` and `stream_chat` only
+when the suite sets it on that `ProbeRequest`. `ProbeRunner::prompt_cache`
+is off unless the host calls it. The suite does not set
+`ProbeMessage.cache_breakpoint`.
+
+A new response field is on the profile after `ProbeRunner::run` and
+`run_detailed` only when the probe copies it onto `ProbeResult`.
+`encode_loss` is that field. An empty list stays empty. The printed
+card does not include it. If only `OpenAiCompatClient` fills a field
+and the runner does not keep it, the release notes say that the field
+is on the openai client only.
+
 `ProbeFinish` is `non_exhaustive`. Match it with a wildcard arm so a
 later patch can add a finish reason. Score that arm like `Other`:
 a completed reply can be cached. Handle `Safety` on its own arm
