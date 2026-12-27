@@ -11,8 +11,8 @@ use canact::{
     invalid_explicit_base_url, is_bedrock_provider_label, is_groq_provider_label, list_models,
     looks_cheap, missing_cloud_key_message, missing_model_message, planned_context_rungs,
     planned_probe_names, present_base_url, present_secret, probe_endpoint_without_key,
-    probe_tools_digest, redact_base_url, refuse_cloud_without_key, resolve_api_key_from,
-    resolve_host_catalog, run_mcp_stdio_with, shipped_profile_base_conflict,
+    probe_tools_digest, redact_base_url, refuse_cloud_without_key, replace_control_characters,
+    resolve_api_key_from, resolve_host_catalog, run_mcp_stdio_with, shipped_profile_base_conflict,
     should_load_claude_code_login, should_load_xai_oauth, with_route_error_label,
     xai_oauth_access_token,
 };
@@ -622,16 +622,7 @@ fn run_cache_list(args: CacheListArgs) -> Result<(), u8> {
 }
 
 fn one_field(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| {
-            if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
-                '?'
-            } else {
-                c
-            }
-        })
-        .collect()
+    replace_control_characters(value)
 }
 
 fn format_cache_list_line(row: &CacheListRow) -> String {

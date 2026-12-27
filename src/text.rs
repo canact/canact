@@ -46,9 +46,29 @@ pub fn control_character_message(field: &str, value: &str) -> Option<String> {
         .map(|_| format!("{field} must not contain a control character or line separator"))
 }
 
+/// Copy `value`, replacing each control character and each Unicode line
+/// separator (`U+2028`, `U+2029`) with `?`.
+///
+/// Cache list, the multi-id `--model` error, and matrix JSON print model
+/// ids and provider labels. A raw line break splits those records.
+/// `U+2028` and `U+2029` are not `char::is_control`.
+#[must_use]
+pub fn replace_control_characters(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{control_character_message, strip_think_blocks};
+    use super::{control_character_message, replace_control_characters, strip_think_blocks};
 
     #[test]
     fn strip_think_blocks_closed_pair() {
@@ -104,5 +124,17 @@ mod tests {
             Some("provider must not contain a control character or line separator".to_owned())
         );
         assert_eq!(control_character_message("model", "  gpt-4o  "), None);
+    }
+
+    #[test]
+    fn replace_control_characters_marks_line_breaks_and_keeps_plain_text() {
+        assert_eq!(replace_control_characters("llama3.2:3b"), "llama3.2:3b");
+        assert_eq!(replace_control_characters("llama\n3"), "llama?3");
+        assert_eq!(replace_control_characters("ol\0lama"), "ol?lama");
+        assert_eq!(replace_control_characters("\u{2028}"), "?");
+        assert_eq!(replace_control_characters("a\u{2029}b"), "a?b");
+        assert!(!replace_control_characters("\n").contains('\n'));
+        assert!(!replace_control_characters("\u{2028}").contains('\u{2028}'));
+        assert!(!replace_control_characters("\u{2029}").contains('\u{2029}'));
     }
 }
