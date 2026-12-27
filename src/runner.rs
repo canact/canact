@@ -70,8 +70,9 @@ pub fn planned_probe_names(suite: SuiteTier, vision: bool) -> Vec<&'static str> 
 pub struct ProbeRun {
     /// Assembled capability profile (session-local even when uncacheable).
     pub profile: CapabilityProfile,
-    /// False when any required probe hit a transient error (timeout, 429,
-    /// network, 5xx). Callers must not persist this profile for 30 days.
+    /// False when a required probe is not a completed cacheable result.
+    /// That includes a transient error and a scored `Probe failed:` row.
+    /// Callers must not persist this profile for 30 days.
     pub cacheable: bool,
     /// Whether this run skipped the expensive suite (`--cheap` / policy).
     pub skip_expensive: bool,
@@ -104,7 +105,7 @@ impl ProbeRun {
     /// Persist the profile when [`Self::cacheable`] is true.
     ///
     /// Returns `Ok(true)` when the 30-day cache was written, `Ok(false)`
-    /// when persist was skipped because a required probe was transient.
+    /// when persist was skipped because the run is not cacheable.
     /// A control character in the model id or provider is
     /// [`ProbeError::Internal`] and the cache file is left untouched.
     pub fn persist(&self, cache: &mut ProbeCache, path: &Path) -> Result<bool, ProbeError> {
@@ -696,9 +697,10 @@ fn is_provider_safety_stop(err: &ProbeError) -> bool {
 
 /// Resolve a probe result and whether it is safe to write into the 30-day cache.
 ///
-/// Auth and unreachable hosts abort the suite (`Err`). Definitive "does
-/// not support tools" on a tool-named probe is a completed Weak and
-/// cacheable. Other errors store Medium with `Probe failed:` details.
+/// Auth, NotFound, and unreachable hosts abort the suite (`Err`).
+/// Definitive "does not support tools" on a tool-named probe is a
+/// completed Weak and cacheable. Other errors store Medium with
+/// `Probe failed:` details.
 /// That prefix is unfinished and is omitted from overall. Transient
 /// errors must not be persisted as a capability score.
 pub fn resolve_probe(
@@ -805,7 +807,7 @@ pub fn resolve_probe(
 
                         encode_loss: Vec::new(),
                     },
-                    tools_not_supported,
+                    false,
                 ))
             }
         }
@@ -984,6 +986,19 @@ mod safety_stop_cache_tests {
         assert!(cacheable);
         assert_eq!(result.level, CapabilityLevel::Weak);
         assert_eq!(result.details, "Model does not support tools");
+    }
+
+    #[test]
+    fn resolve_probe_non_tool_no_tools_phrase_is_not_cacheable() {
+        let err = ProbeError::Llm("model does not support tools".into());
+        let (result, cacheable) = resolve_probe(Err(err), "json_output").expect("scored row");
+        assert_eq!(result.level, CapabilityLevel::Medium);
+        assert!(
+            result.details.starts_with("Probe failed:"),
+            "{}",
+            result.details
+        );
+        assert!(!cacheable);
     }
 }
 
