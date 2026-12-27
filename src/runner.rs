@@ -1640,7 +1640,7 @@ mod probe_runner_loss_tests {
     }
 
     fn assert_persist_skips(result: Result<bool, ProbeError>, path: &std::path::Path) {
-        assert_eq!(result.expect("persist"), false);
+        assert!(!result.expect("persist"));
         assert!(!path.exists(), "{}", path.display());
     }
 
