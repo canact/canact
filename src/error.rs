@@ -28,10 +28,10 @@ pub enum ProbeError {
     /// `refused` or `dns`.
     #[error("transient error: failed to connect: {0}")]
     Unreachable(String),
-    /// HTTP 429. Do not persist a 30-day score.
+    /// HTTP 429. The runner returns this error and does not sleep.
     ///
-    /// `message` is redacted vendor text. Empty when the caller only
-    /// has `Retry-After`.
+    /// Do not persist a 30-day score. `message` is redacted vendor
+    /// text. Empty when the caller only has `Retry-After`.
     #[error("{}", rate_limit_text(*retry_after, message))]
     RateLimit {
         retry_after: Option<u64>,

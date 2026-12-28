@@ -30,6 +30,14 @@ const PROMOTED_SKIP: &str = "Skipped: policy suite (use --suite=full or --suite=
 const DIAGNOSTIC_SKIP: &str = "Skipped: diagnostic suite (use --suite=all)";
 const ONE_SHOT_SKIP: &str = "Skipped: one_shot_tool_plan is not a host-policy signal";
 
+#[derive(Clone)]
+struct StoredRateLimit {
+    retry_after: Option<u64>,
+    message: String,
+}
+
+type RateStop = Arc<Mutex<Option<StoredRateLimit>>>;
+
 /// Planner order for this suite, not join completion order.
 ///
 /// `vision` is the caller's decision.
@@ -211,6 +219,22 @@ impl<C: ProbeClient> ProbeRunner<C> {
         }
     }
 
+    /// Cap in-flight probes. `0` stays `1` so the semaphore cannot deadlock.
+    ///
+    /// Test-only. There is no CLI flag. `cfg(test)` keeps it out of the
+    /// integration-test build, where this crate is not `cfg(test)`.
+    #[cfg(test)]
+    fn with_concurrency(self, n: usize) -> Self {
+        Self {
+            client: self.client,
+            concurrency: n.max(1),
+            suite: self.suite,
+            last_run: self.last_run,
+            tools: self.tools,
+            prompt_cache: self.prompt_cache,
+        }
+    }
+
     /// Throttle concurrency for local or free-tier hosts.
     pub fn throttled(self) -> Self {
         Self {
@@ -267,7 +291,8 @@ impl<C: ProbeClient> ProbeRunner<C> {
 
     /// Run all probes and return a [`CapabilityProfile`].
     ///
-    /// Err only on Auth (suite abort). Other probe errors still synthesize.
+    /// `Err` on auth, not-found, unreachable, and rate limit. Other probe
+    /// errors still synthesize.
     pub async fn run(&self) -> Result<CapabilityProfile, ProbeError> {
         Ok(self.run_detailed().await?.profile)
     }
@@ -279,32 +304,58 @@ impl<C: ProbeClient> ProbeRunner<C> {
             cache: self.prompt_cache.as_ref(),
         };
         let sem = Arc::new(Semaphore::new(self.concurrency));
+        let stop = Arc::new(Mutex::new(None));
 
-        let tool_fut = Self::gated(&sem, probes::probe_tool_calling_opts(&self.client, opts));
-        let json_fut = Self::gated(&sem, probes::probe_json_output_opts(&self.client, opts));
+        let tool_fut = Self::gated(
+            &sem,
+            &stop,
+            probes::probe_tool_calling_opts(&self.client, opts),
+        );
+        let json_fut = Self::gated(
+            &sem,
+            &stop,
+            probes::probe_json_output_opts(&self.client, opts),
+        );
         let instr_fut = Self::gated(
             &sem,
+            &stop,
             probes::probe_instruction_following_opts(&self.client, opts),
         );
-        let sr_fut = Self::gated(&sem, probes::probe_search_replace_opts(&self.client, opts));
-        let diff_fut = Self::gated(&sem, probes::probe_unified_diff_opts(&self.client, opts));
+        let sr_fut = Self::gated(
+            &sem,
+            &stop,
+            probes::probe_search_replace_opts(&self.client, opts),
+        );
+        let diff_fut = Self::gated(
+            &sem,
+            &stop,
+            probes::probe_unified_diff_opts(&self.client, opts),
+        );
         let complex_fut = Self::gated(
             &sem,
+            &stop,
             probes::probe_complex_tool_calling_opts(&self.client, opts),
         );
         let nested_fut = Self::gated(
             &sem,
+            &stop,
             probes::probe_nested_arguments_opts(&self.client, opts),
         );
         let caller_tools = self.tools.as_deref();
-        let tool_sel_fut = Self::gated(&sem, run_tool_selection(&self.client, caller_tools, opts));
+        let tool_sel_fut = Self::gated(
+            &sem,
+            &stop,
+            run_tool_selection(&self.client, caller_tools, opts),
+        );
         let streaming_fut = Self::gated(
             &sem,
+            &stop,
             probes::probe_streaming_tool_calls_opts(&self.client, opts),
         );
         let code_syntax_fut = Self::gated_or_skip_named(
             !self.suite.run_diagnostics(),
             &sem,
+            &stop,
             "code_syntax",
             DIAGNOSTIC_SKIP,
             probes::probe_code_syntax_opts(&self.client, opts),
@@ -312,6 +363,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
         let max_tok_fut = Self::gated_or_skip_named(
             !self.suite.run_diagnostics(),
             &sem,
+            &stop,
             "max_tokens_compliance",
             DIAGNOSTIC_SKIP,
             probes::probe_max_tokens_compliance_opts(&self.client, opts),
@@ -319,6 +371,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
         let sys_msg_fut = Self::gated_or_skip_named(
             !self.suite.run_diagnostics(),
             &sem,
+            &stop,
             "system_message_adherence",
             DIAGNOSTIC_SKIP,
             probes::probe_system_message_adherence_opts(&self.client, opts),
@@ -326,12 +379,14 @@ impl<C: ProbeClient> ProbeRunner<C> {
         let efficiency_fut = Self::gated_or_skip_named(
             !self.suite.run_diagnostics(),
             &sem,
+            &stop,
             "token_efficiency",
             DIAGNOSTIC_SKIP,
             probes::probe_token_efficiency_opts(&self.client, opts),
         );
         let par_scale_fut = Self::gated(
             &sem,
+            &stop,
             run_parallel_tool_scale(&self.client, caller_tools, opts),
         );
         let vision_flag = self.client.catalog().supports_vision;
@@ -339,7 +394,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
         let vision_fut = async {
             match vision_flag {
                 Some(true) => {
-                    Self::gated(&sem, probes::probe_vision_opts(&self.client, opts)).await
+                    Self::gated(&sem, &stop, probes::probe_vision_opts(&self.client, opts)).await
                 }
                 Some(false) => Ok(vision_skip(VISION_SKIP_FLAG)),
                 None => Ok(vision_skip(VISION_SKIP_NOT_REQUESTED)),
@@ -380,28 +435,96 @@ impl<C: ProbeClient> ProbeRunner<C> {
             vision_fut,
         );
 
+        let mut wave_a = reject_suite_aborts(vec![
+            tool_result,
+            json_result,
+            instr_result,
+            sr_result,
+            diff_result,
+            complex_result,
+            nested_result,
+            tool_sel_result,
+            streaming_tc_result,
+            code_syntax_result,
+            max_tok_result,
+            sys_msg_result,
+            efficiency_result,
+            par_scale_result,
+            vision_result,
+        ])?
+        .into_iter();
         let mut cacheable = true;
-        let tool_calling = take_probe(&mut cacheable, tool_result, "tool_calling")?;
-        let json_output = take_probe(&mut cacheable, json_result, "json_output")?;
-        let instruction_following =
-            take_probe(&mut cacheable, instr_result, "instruction_following")?;
-        let search_replace = take_probe(&mut cacheable, sr_result, "search_replace")?;
-        let unified_diff = take_probe(&mut cacheable, diff_result, "unified_diff")?;
-        let complex_tool_calling =
-            take_probe(&mut cacheable, complex_result, "complex_tool_calling")?;
-        let nested_arguments = take_probe(&mut cacheable, nested_result, "nested_arguments")?;
-        let tool_selection = take_probe(&mut cacheable, tool_sel_result, "tool_selection")?;
-        let streaming_tool_calls =
-            take_probe(&mut cacheable, streaming_tc_result, "streaming_tool_calls")?;
-        let code_syntax = take_probe(&mut cacheable, code_syntax_result, "code_syntax")?;
-        let max_tokens_compliance =
-            take_probe(&mut cacheable, max_tok_result, "max_tokens_compliance")?;
-        let system_message_adherence =
-            take_probe(&mut cacheable, sys_msg_result, "system_message_adherence")?;
-        let token_efficiency = take_probe(&mut cacheable, efficiency_result, "token_efficiency")?;
-        let parallel_tool_scale =
-            take_probe(&mut cacheable, par_scale_result, "parallel_tool_scale")?;
-        let vision = take_probe(&mut cacheable, vision_result, "vision")?;
+        let tool_calling = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("tool_calling"),
+            "tool_calling",
+        )?;
+        let json_output = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("json_output"),
+            "json_output",
+        )?;
+        let instruction_following = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("instruction_following"),
+            "instruction_following",
+        )?;
+        let search_replace = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("search_replace"),
+            "search_replace",
+        )?;
+        let unified_diff = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("unified_diff"),
+            "unified_diff",
+        )?;
+        let complex_tool_calling = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("complex_tool_calling"),
+            "complex_tool_calling",
+        )?;
+        let nested_arguments = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("nested_arguments"),
+            "nested_arguments",
+        )?;
+        let tool_selection = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("tool_selection"),
+            "tool_selection",
+        )?;
+        let streaming_tool_calls = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("streaming_tool_calls"),
+            "streaming_tool_calls",
+        )?;
+        let code_syntax = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("code_syntax"),
+            "code_syntax",
+        )?;
+        let max_tokens_compliance = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("max_tokens_compliance"),
+            "max_tokens_compliance",
+        )?;
+        let system_message_adherence = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("system_message_adherence"),
+            "system_message_adherence",
+        )?;
+        let token_efficiency = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("token_efficiency"),
+            "token_efficiency",
+        )?;
+        let parallel_tool_scale = take_probe(
+            &mut cacheable,
+            wave_a.next().expect("parallel_tool_scale"),
+            "parallel_tool_scale",
+        )?;
+        let vision = take_probe(&mut cacheable, wave_a.next().expect("vision"), "vision")?;
 
         let skip_promoted = !self.suite.run_promoted_expensive();
         let skip_diag = !self.suite.run_diagnostics();
@@ -410,6 +533,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
             Self::gated_or_skip_named(
                 skip_promoted,
                 &sem,
+                &stop,
                 "multi_turn_task_sequencing",
                 PROMOTED_SKIP,
                 probes::probe_multi_turn_task_sequencing_opts(&self.client, opts),
@@ -417,15 +541,28 @@ impl<C: ProbeClient> ProbeRunner<C> {
             Self::gated_or_skip_named(
                 skip_diag,
                 &sem,
+                &stop,
                 "multi_turn_memory",
                 DIAGNOSTIC_SKIP,
                 probes::probe_multi_turn_memory_opts(&self.client, opts),
             ),
         );
-        let one_shot_tool_plan = take_probe(&mut cacheable, plan_r, "one_shot_tool_plan")?;
-        let multi_turn_task_sequencing =
-            take_probe(&mut cacheable, seq_r, "multi_turn_task_sequencing")?;
-        let multi_turn_memory = take_probe(&mut cacheable, mem_r, "multi_turn_memory")?;
+        let mut wave_b = reject_suite_aborts(vec![plan_r, seq_r, mem_r])?.into_iter();
+        let one_shot_tool_plan = take_probe(
+            &mut cacheable,
+            wave_b.next().expect("one_shot_tool_plan"),
+            "one_shot_tool_plan",
+        )?;
+        let multi_turn_task_sequencing = take_probe(
+            &mut cacheable,
+            wave_b.next().expect("multi_turn_task_sequencing"),
+            "multi_turn_task_sequencing",
+        )?;
+        let multi_turn_memory = take_probe(
+            &mut cacheable,
+            wave_b.next().expect("multi_turn_memory"),
+            "multi_turn_memory",
+        )?;
 
         let ladder = {
             let _permit = sem
@@ -439,6 +576,12 @@ impl<C: ProbeClient> ProbeRunner<C> {
             )
             .await
         };
+        if matches!(ladder.error, Err(ProbeError::RateLimit { .. })) {
+            return match ladder.error {
+                Err(err) => Err(err),
+                Ok(()) => Err(ProbeError::Internal("ladder rate limit arm was Ok".into())),
+            };
+        }
         let context_faithfulness = probes::faithfulness_from_ladder(&ladder);
         let ladder_tokens = take_ladder(&mut cacheable, ladder)?;
         // Cheap / auto-cheap stops after 4k. That pass is not a finished
@@ -450,16 +593,22 @@ impl<C: ProbeClient> ProbeRunner<C> {
         };
         let probed_context_floor = ladder_tokens;
 
-        let max_output_tokens = {
+        let max_output_result = {
             let _permit = sem
                 .acquire()
                 .await
                 .map_err(|_| ProbeError::Internal("probe semaphore closed unexpectedly".into()))?;
-            take_max_output(
-                &mut cacheable,
-                probes::probe_max_output_tokens_opts(&self.client, opts).await,
-            )?
+            probes::probe_max_output_tokens_opts(&self.client, opts).await
         };
+        if matches!(max_output_result, Err(ProbeError::RateLimit { .. })) {
+            return match max_output_result {
+                Err(err) => Err(err),
+                Ok(_) => Err(ProbeError::Internal(
+                    "max output rate limit arm was Ok".into(),
+                )),
+            };
+        }
+        let max_output_tokens = take_max_output(&mut cacheable, max_output_result)?;
 
         let xml_tool_calling = if tool_calling.level == CapabilityLevel::Strong {
             ProbeResult {
@@ -472,15 +621,19 @@ impl<C: ProbeClient> ProbeRunner<C> {
                 encode_loss: Vec::new(),
             }
         } else {
-            take_probe(
-                &mut cacheable,
-                Self::gated(
-                    &sem,
-                    probes::probe_xml_tool_calling_opts(&self.client, opts),
-                )
-                .await,
-                "xml_tool_calling",
-            )?
+            let xml_result = Self::gated(
+                &sem,
+                &stop,
+                probes::probe_xml_tool_calling_opts(&self.client, opts),
+            )
+            .await;
+            if matches!(xml_result, Err(ProbeError::RateLimit { .. })) {
+                return match xml_result {
+                    Err(err) => Err(err),
+                    Ok(_) => Err(ProbeError::Internal("xml rate limit arm was Ok".into())),
+                };
+            }
+            take_probe(&mut cacheable, xml_result, "xml_tool_calling")?
         };
 
         let run = ProbeRun {
@@ -531,7 +684,11 @@ impl<C: ProbeClient> ProbeRunner<C> {
         Ok(run)
     }
 
-    async fn gated<F>(sem: &Arc<Semaphore>, fut: F) -> Result<ProbeResult, ProbeError>
+    async fn gated<F>(
+        sem: &Arc<Semaphore>,
+        stop: &RateStop,
+        fut: F,
+    ) -> Result<ProbeResult, ProbeError>
     where
         F: std::future::Future<Output = Result<ProbeResult, ProbeError>>,
     {
@@ -539,12 +696,26 @@ impl<C: ProbeClient> ProbeRunner<C> {
             .acquire()
             .await
             .map_err(|_| ProbeError::Internal("probe semaphore closed unexpectedly".into()))?;
-        fut.await
+        // A queued permit must not start another model call after a rate
+        // limit. Dropping `fut` without polling it does not call chat.
+        if let Some(err) = stored_rate_limit(stop) {
+            return Err(err);
+        }
+        let result = fut.await;
+        if let Err(ProbeError::RateLimit {
+            retry_after,
+            message,
+        }) = &result
+        {
+            remember_rate_limit(stop, *retry_after, message);
+        }
+        result
     }
 
     async fn gated_or_skip_named<F>(
         skip: bool,
         sem: &Arc<Semaphore>,
+        stop: &RateStop,
         name: &'static str,
         details: &'static str,
         fut: F,
@@ -555,7 +726,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
         if skip {
             Ok(named_skip(name, details))
         } else {
-            Self::gated(sem, fut).await
+            Self::gated(sem, stop, fut).await
         }
     }
 }
@@ -579,6 +750,63 @@ async fn run_parallel_tool_scale<C: ProbeClient>(
     match tools {
         None => probes::probe_parallel_tool_scale_opts(client, opts).await,
         Some(list) => probes::probe_parallel_tool_scale_with_opts(client, Some(list), opts).await,
+    }
+}
+
+fn lock_rate_stop(stop: &RateStop) -> std::sync::MutexGuard<'_, Option<StoredRateLimit>> {
+    stop.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+fn remember_rate_limit(stop: &RateStop, retry_after: Option<u64>, message: &str) {
+    let mut guard = lock_rate_stop(stop);
+    if guard.is_some() {
+        return;
+    }
+    warn!(
+        phase = "wave",
+        retry_after, "probe rate limit; later calls will not start"
+    );
+    *guard = Some(StoredRateLimit {
+        retry_after,
+        message: message.to_owned(),
+    });
+}
+
+fn stored_rate_limit(stop: &RateStop) -> Option<ProbeError> {
+    lock_rate_stop(stop)
+        .as_ref()
+        .map(|stored| ProbeError::RateLimit {
+            retry_after: stored.retry_after,
+            message: stored.message.clone(),
+        })
+}
+
+fn reject_suite_aborts(
+    results: Vec<Result<ProbeResult, ProbeError>>,
+) -> Result<Vec<Result<ProbeResult, ProbeError>>, ProbeError> {
+    if let Some(index) = results
+        .iter()
+        .position(|result| matches!(result, Err(err) if is_hard_suite_abort(err)))
+    {
+        return Err(take_result_err(results, index));
+    }
+    if let Some(index) = results
+        .iter()
+        .position(|result| matches!(result, Err(ProbeError::RateLimit { .. })))
+    {
+        return Err(take_result_err(results, index));
+    }
+    Ok(results)
+}
+
+fn is_hard_suite_abort(err: &ProbeError) -> bool {
+    matches!(err, ProbeError::Auth(_) | ProbeError::NotFound(_)) || is_unreachable_host(err)
+}
+
+fn take_result_err(mut results: Vec<Result<ProbeResult, ProbeError>>, index: usize) -> ProbeError {
+    match results.swap_remove(index) {
+        Err(err) => err,
+        Ok(_) => ProbeError::Internal("suite abort index was not an error".into()),
     }
 }
 
@@ -697,7 +925,10 @@ fn is_provider_safety_stop(err: &ProbeError) -> bool {
 
 /// Resolve a probe result and whether it is safe to write into the 30-day cache.
 ///
-/// Auth, NotFound, and unreachable hosts abort the suite (`Err`).
+/// Auth, not-found, and unreachable hosts still abort from this function.
+/// `RateLimit` is still a non-cacheable Medium `Probe failed:` row here,
+/// so the ladder test can keep its floor. `run_detailed` does not start
+/// a later call after that error and does not sleep on `retry_after`.
 /// Definitive "does not support tools" on a tool-named probe is a
 /// completed Weak and cacheable. Other errors store Medium with
 /// `Probe failed:` details.
@@ -1720,5 +1951,222 @@ mod probe_runner_loss_tests {
         let dir = tempfile::tempdir().expect("temp");
         let path = dir.path().join("profile.json");
         assert_persist_skips(run.persist(&mut ProbeCache::default(), &path), &path);
+    }
+
+    #[derive(Clone, Copy)]
+    enum SelectiveMode {
+        Ladder,
+        MaxOutput,
+        Xml,
+    }
+
+    struct SelectiveClient {
+        requests: Mutex<Vec<ProbeRequest>>,
+        mode: SelectiveMode,
+    }
+
+    impl SelectiveClient {
+        fn new(mode: SelectiveMode) -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                mode,
+            }
+        }
+
+        fn recorded(&self) -> Vec<ProbeRequest> {
+            self.requests.lock().expect("requests").clone()
+        }
+    }
+
+    fn text_ok() -> ProbeResponse {
+        ProbeResponse {
+            text: "ok".to_string(),
+            tool_calls: Vec::new(),
+            finish: ProbeFinish::Stop,
+            usage: None,
+            encode_loss: Vec::new(),
+        }
+    }
+
+    fn mock_success(req: &ProbeRequest) -> ProbeResponse {
+        if req.tools.is_empty() {
+            text_ok()
+        } else {
+            ProbeResponse {
+                text: String::new(),
+                tool_calls: vec![ProbeToolCall {
+                    id: "call_1".to_string(),
+                    name: req.tools[0].name.clone(),
+                    arguments: serde_json::json!({"path": "/tmp/test.txt"})
+                        .as_object()
+                        .expect("object")
+                        .clone(),
+                }],
+                finish: ProbeFinish::ToolCalls,
+                usage: None,
+                encode_loss: Vec::new(),
+            }
+        }
+    }
+
+    impl ProbeClient for SelectiveClient {
+        fn chat(
+            &self,
+            req: ProbeRequest,
+        ) -> impl Future<Output = Result<ProbeResponse, ProbeError>> + Send {
+            let rate_limit = match self.mode {
+                SelectiveMode::Ladder => {
+                    message_text(&req).contains("IMPORTANT CONTEXT LADDER MARKERS")
+                }
+                SelectiveMode::MaxOutput => req.max_tokens == Some(crate::OVERSIZE_MAX_TOKENS),
+                SelectiveMode::Xml => message_text(&req).contains("emit an XML block"),
+            };
+            let response = if rate_limit {
+                None
+            } else if matches!(self.mode, SelectiveMode::MaxOutput | SelectiveMode::Xml) {
+                Some(text_ok())
+            } else {
+                Some(mock_success(&req))
+            };
+            self.requests.lock().expect("requests").push(req);
+            async move {
+                if rate_limit {
+                    Err(ProbeError::RateLimit {
+                        retry_after: Some(1),
+                        message: "slow down".into(),
+                    })
+                } else {
+                    Ok(response.expect("success response"))
+                }
+            }
+        }
+
+        fn stream_chat(
+            &self,
+            _req: ProbeRequest,
+        ) -> impl Stream<Item = Result<ProbeStreamChunk, ProbeError>> + Send {
+            futures::stream::iter(Vec::<Result<ProbeStreamChunk, ProbeError>>::new())
+        }
+
+        fn model_id(&self) -> &str {
+            "m"
+        }
+
+        fn provider(&self) -> &str {
+            "ollama"
+        }
+    }
+
+    fn assert_rate_limit(err: ProbeError) {
+        match err {
+            ProbeError::RateLimit {
+                retry_after,
+                message,
+            } => {
+                assert_eq!(retry_after, Some(1));
+                assert_eq!(message, "slow down");
+            }
+            other => panic!("expected RateLimit, got {other:?}"),
+        }
+    }
+
+    fn assert_under_one_second(started: std::time::Instant) {
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "slept on retry_after: {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_runner_rate_limit_skips_later_waves() {
+        let runner = ProbeRunner::new(MockLlm::new("m", "ollama").with_error(
+            ProbeError::RateLimit {
+                retry_after: Some(1),
+                message: "slow down".into(),
+            },
+        ))
+        .suite(SuiteTier::All)
+        .with_concurrency(1);
+        let started = std::time::Instant::now();
+        let err = runner.run_detailed().await.expect_err("rate limit");
+        assert_under_one_second(started);
+        assert_rate_limit(err);
+        let recorded = runner.client.recorded_requests();
+        assert_eq!(recorded.len(), 1, "queued siblings must not chat");
+        assert!(
+            recorded
+                .iter()
+                .all(|req| { !message_text(req).contains("IMPORTANT CONTEXT LADDER MARKERS") })
+        );
+        assert!(recorded.iter().all(|req| {
+            !(message_text(req).contains("Reply with the single word ok.")
+                && req.max_tokens == Some(crate::OVERSIZE_MAX_TOKENS))
+        }));
+        assert!(recorded.iter().all(|req| {
+            !message_text(req).contains("You will receive tool results between turns")
+        }));
+        assert!(
+            recorded
+                .iter()
+                .all(|req| !message_text(req).contains("ZEPHYR-4829"))
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_runner_ladder_rate_limit_skips_max_output() {
+        let runner =
+            ProbeRunner::new(SelectiveClient::new(SelectiveMode::Ladder)).suite(SuiteTier::Full);
+        let started = std::time::Instant::now();
+        let err = runner.run_detailed().await.expect_err("ladder rate limit");
+        assert_under_one_second(started);
+        assert_rate_limit(err);
+        let recorded = runner.client.recorded();
+        let markers = recorded
+            .iter()
+            .filter(|req| message_text(req).contains("IMPORTANT CONTEXT LADDER MARKERS"))
+            .count();
+        assert_eq!(markers, 1, "a second rung must not run after 429");
+        assert!(recorded.iter().all(|req| {
+            !(message_text(req).contains("Reply with the single word ok.")
+                && req.max_tokens == Some(crate::OVERSIZE_MAX_TOKENS))
+        }));
+    }
+
+    #[tokio::test]
+    async fn probe_runner_max_output_rate_limit_skips_xml() {
+        let runner = ProbeRunner::new(SelectiveClient::new(SelectiveMode::MaxOutput));
+        let started = std::time::Instant::now();
+        let err = runner
+            .run_detailed()
+            .await
+            .expect_err("max output rate limit");
+        assert_under_one_second(started);
+        assert_rate_limit(err);
+        let recorded = runner.client.recorded();
+        assert!(
+            recorded
+                .iter()
+                .all(|req| !message_text(req).contains("emit an XML block"))
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_runner_xml_rate_limit_aborts() {
+        let runner = ProbeRunner::new(SelectiveClient::new(SelectiveMode::Xml));
+        let err = runner.run_detailed().await.expect_err("xml rate limit");
+        assert_rate_limit(err);
+        let recorded = runner.client.recorded();
+        assert_eq!(
+            recorded
+                .iter()
+                .filter(|req| message_text(req).contains("emit an XML block"))
+                .count(),
+            1,
+            "xml chat must be the rate-limited call"
+        );
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("profile.json");
+        assert_persist_skips(runner.persist(&mut ProbeCache::default(), &path), &path);
     }
 }

@@ -4,6 +4,8 @@
 //! without producing malformed argument chunks. Models that fail this
 //! should use non-streaming for tool-call turns.
 
+use std::time::Duration;
+
 use crate::ProbeError;
 use crate::client::{ProbeClient, ProbeFinish, ProbeStreamChunk};
 use crate::types::{ProbeResult, classify};
@@ -12,6 +14,10 @@ use futures::StreamExt;
 use super::{nonempty_string_arg_any, refuse_truncated_incomplete_text, tool, user_text};
 
 const FORCEFUL_READ_FILE: &str = "Immediately call the read_file tool with path /tmp/test.txt. Do not describe what you would do. Do not ask for confirmation.";
+
+/// One streaming probe call, including a body that keeps sending bytes.
+/// Longer than wiremux's 120s idle read, and not applied to other probes.
+pub(crate) const STREAMING_PROBE_DEADLINE: Duration = Duration::from_secs(180);
 
 /// Probe whether the model can stream tool calls reliably.
 ///
@@ -38,6 +44,15 @@ pub(crate) async fn probe_streaming_tool_calls_opts<C: ProbeClient>(
     llm: &C,
     opts: super::ProbeCallOpts<'_>,
 ) -> Result<ProbeResult, ProbeError> {
+    probe_streaming_tool_calls_deadline(llm, opts, STREAMING_PROBE_DEADLINE).await
+}
+
+pub(crate) async fn probe_streaming_tool_calls_deadline<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+    deadline: Duration,
+) -> Result<ProbeResult, ProbeError> {
+    let start = tokio::time::Instant::now();
     let tool_spec = tool(
         "read_file",
         "Read the contents of a file at the given path.",
@@ -74,9 +89,27 @@ pub(crate) async fn probe_streaming_tool_calls_opts<C: ProbeClient>(
     let mut refusal_text = String::new();
     let mut encode_loss = Vec::new();
 
-    while let Some(chunk_result) = stream.next().await {
-        match chunk_result {
-            Ok(chunk) => {
+    // The clock starts once per call. A later chunk does not reset it.
+    loop {
+        let left = deadline.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Err(ProbeError::Transient(
+                "streaming probe deadline exceeded".into(),
+            ));
+        }
+        match tokio::time::timeout(left, stream.next()).await {
+            Err(_elapsed) => {
+                return Err(ProbeError::Transient(
+                    "streaming probe deadline exceeded".into(),
+                ));
+            }
+            Ok(None) => break,
+            Ok(Some(Err(err))) => {
+                // Timeout, 429, transport, or setup failure is not a
+                // completed Weak capability result.
+                return Err(err);
+            }
+            Ok(Some(Ok(chunk))) => {
                 if !matches!(chunk, ProbeStreamChunk::EncodeLoss { .. }) {
                     got_any_chunk = true;
                 }
@@ -130,11 +163,6 @@ pub(crate) async fn probe_streaming_tool_calls_opts<C: ProbeClient>(
                         }
                     }
                 }
-            }
-            Err(err) => {
-                // Timeout, 429, transport, or setup failure is not a
-                // completed Weak capability result.
-                return Err(err);
             }
         }
     }
@@ -644,5 +672,114 @@ mod tests {
             .await
             .expect_err("text then a stream error must not score Weak");
         assert!(err.to_string().contains("upstream stream ended"), "{err}");
+    }
+
+    struct ChattyStream {
+        chunks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ProbeClient for ChattyStream {
+        async fn chat(&self, _req: ProbeRequest) -> Result<ProbeResponse, ProbeError> {
+            Err(ProbeError::Transient("not used".into()))
+        }
+
+        fn stream_chat(
+            &self,
+            _req: ProbeRequest,
+        ) -> impl Stream<Item = Result<ProbeStreamChunk, ProbeError>> + Send {
+            let chunks = std::sync::Arc::clone(&self.chunks);
+            futures::stream::unfold(chunks, |chunks| async move {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                chunks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Some((
+                    Ok(ProbeStreamChunk::TextDelta {
+                        text: "x".to_string(),
+                    }),
+                    chunks,
+                ))
+            })
+        }
+
+        fn model_id(&self) -> &str {
+            "m"
+        }
+
+        fn provider(&self) -> &str {
+            "ollama"
+        }
+    }
+
+    #[tokio::test]
+    async fn streaming_probe_deadline_stops_a_chatty_stream() {
+        let chunks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let llm = ChattyStream {
+            chunks: std::sync::Arc::clone(&chunks),
+        };
+        let started = std::time::Instant::now();
+        let outer = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            probe_streaming_tool_calls_deadline(
+                &llm,
+                super::super::ProbeCallOpts::default(),
+                std::time::Duration::from_millis(200),
+            ),
+        )
+        .await;
+        let result = outer.expect("chatty stream must return");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "chatty stream ran for {elapsed:?}"
+        );
+        match result {
+            Err(ProbeError::Transient(msg)) => {
+                assert!(msg.contains("streaming probe deadline exceeded"), "{msg}");
+            }
+            other => panic!("expected deadline Transient, got {other:?}"),
+        }
+        assert!(
+            chunks.load(std::sync::atomic::Ordering::Relaxed) >= 2,
+            "chunks kept arriving: {}",
+            chunks.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+
+    #[test]
+    fn streaming_probe_deadline_is_180_seconds() {
+        assert_eq!(
+            STREAMING_PROBE_DEADLINE,
+            std::time::Duration::from_secs(180)
+        );
+    }
+
+    #[test]
+    fn streaming_opts_passes_the_named_deadline() {
+        fn fn_until_next<'a>(prod: &'a str, name: &str) -> &'a str {
+            let start_at = prod.find(name).unwrap_or_else(|| panic!("{name}"));
+            let after_name = start_at + name.len();
+            let rel = prod[after_name..]
+                .find("fn ")
+                .unwrap_or_else(|| panic!("next fn after {name}"));
+            &prod[start_at..after_name + rel]
+        }
+
+        let prod = include_str!("streaming_tool_calls.rs")
+            .split("mod tests")
+            .next()
+            .expect("production");
+        let opts = fn_until_next(prod, "fn probe_streaming_tool_calls_opts");
+        let deadline = fn_until_next(prod, "fn probe_streaming_tool_calls_deadline");
+        assert!(
+            opts.contains("probe_streaming_tool_calls_deadline("),
+            "{opts}"
+        );
+        assert!(opts.contains("STREAMING_PROBE_DEADLINE"), "{opts}");
+        assert!(!opts.contains("stream.next()"), "{opts}");
+        assert!(deadline.contains("tokio::time::timeout"), "{deadline}");
+        assert!(deadline.contains("stream.next()"), "{deadline}");
+        assert!(
+            !prod.contains("while let Some(chunk_result) = stream.next().await"),
+            "old loop still in production"
+        );
     }
 }

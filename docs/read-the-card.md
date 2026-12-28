@@ -84,10 +84,13 @@ envelope on stdout first, then this line on stderr:
 error: cannot use tools (native and XML tool calling both completed below Medium)
 ```
 
-One finished Weak row is not enough for exit 2. If either tool
-probe is `Probe failed:` (timeout, rate limit, vendor `please wait`),
-the process exits 0. `cacheable` is false. Stderr says
-`warning: probe run incomplete; not cached`. When neither tool probe
+One finished Weak row is not enough for exit 2. A live HTTP 429
+aborts (exit 1, `error: rate limited...`) and does not print a card.
+A timeout, including the 180 second streaming wall clock, still
+becomes `Probe failed:` and can exit 0 when the rest of the suite
+finishes. `cacheable` stays false. Stderr says
+`warning: probe run incomplete; not cached` when that scored timeout
+finishes the suite. When neither tool probe
 completed, the human table says
 `Can use tools: unknown (tool probes did not finish)` and does not
 say XML fallback is needed. When native tool calling completed Weak,
@@ -176,4 +179,5 @@ login, the cache, or the network. See
 probe error does not count. An unknown value exits 1. Without
 `--fail-on`, exit 2 is only when native and XML tool calling both
 completed below Medium. A run whose tool probes did not finish
-exits 0, is not cached, and says so on stderr.
+exits 0, is not cached, and says so on stderr. A live HTTP 429
+aborts with exit 1, prints no card, and is not cached.

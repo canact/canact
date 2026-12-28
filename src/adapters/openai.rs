@@ -24,6 +24,10 @@ use crate::endpoint::{
     is_grok_build_cloud_host, is_grok_build_messages_provider_label, is_groq_cloud_host,
     is_groq_provider_label, is_openai_codex_provider_label,
 };
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::time::Duration;
+
 use crate::error::ProbeError;
 use crate::{finish_from_reason, strip_think_blocks};
 
@@ -49,6 +53,10 @@ impl std::fmt::Debug for OpenAiCompatClient {
 
 impl OpenAiCompatClient {
     /// Bind a wiremux client to `{base}` (OpenAI-compat `/v1` or a mock).
+    ///
+    /// The compat profile does not set `read_timeout_secs`. wiremux's
+    /// 120 second read is an idle gap, not a total cap. One streaming
+    /// probe call stops at 180 seconds (`STREAMING_PROBE_DEADLINE`).
     ///
     /// This type needs crate features `runtime` and `openai`.
     ///
@@ -181,19 +189,429 @@ pub async fn lookup_advertised_context(
         .advertised_context_tokens)
 }
 
-/// `/models` row plus Ollama `/api/show` when the OpenAI-compat list
-/// omitted a window or vision flag.
+/// Catalog hints for one model.
+///
+/// `http` on `127.0.0.1`, `localhost`, or `::1` (port 11434) is one
+/// `POST /api/show` for `model_id` and does not call `list_models`.
+/// `https` on those hosts returns empty hints and does not list.
+/// Every other base, including `0.0.0.0:11434`, lists.
 pub async fn lookup_host_catalog(
     base_url: &str,
     api_key: Option<&str>,
     model_id: &str,
 ) -> Result<HostCatalogHints, ProbeError> {
-    let models = list_models(base_url, api_key).await?;
-    let listed = models.iter().find(|model| model.id == model_id);
-    Ok(HostCatalogHints {
-        advertised_context_tokens: listed.and_then(|model| model.advertised_context_tokens),
-        supports_vision: listed.and_then(|model| model.supports_vision),
+    match named_ollama_catalog(base_url) {
+        NamedOllamaCatalog::Show { addr, url } => match classify_api_key(api_key) {
+            ApiKeyChoice::Refuse => Ok(HostCatalogHints::default()),
+            ApiKeyChoice::Omit => Ok(ollama_show(addr, &url, None, model_id).await),
+            ApiKeyChoice::Bearer(key) => Ok(ollama_show(addr, &url, Some(key), model_id).await),
+        },
+        NamedOllamaCatalog::Skip => Ok(HostCatalogHints::default()),
+        NamedOllamaCatalog::ListModels => {
+            let models = list_models(base_url, api_key).await?;
+            let listed = models.iter().find(|model| model.id == model_id);
+            Ok(HostCatalogHints {
+                advertised_context_tokens: listed.and_then(|model| model.advertised_context_tokens),
+                supports_vision: listed.and_then(|model| model.supports_vision),
+            })
+        }
+    }
+}
+
+const OLLAMA_SHOW_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const OLLAMA_SHOW_HEADER_CAP: usize = 8 * 1024;
+const OLLAMA_SHOW_BODY_CAP: usize = 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+enum NamedOllamaCatalog {
+    Show { addr: SocketAddr, url: String },
+    Skip,
+    ListModels,
+}
+
+enum ApiKeyChoice {
+    Omit,
+    Bearer(String),
+    Refuse,
+}
+
+fn classify_api_key(api_key: Option<&str>) -> ApiKeyChoice {
+    let Some(key) = api_key.filter(|key| !key.is_empty()) else {
+        return ApiKeyChoice::Omit;
+    };
+    if key
+        .bytes()
+        .any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
+    {
+        ApiKeyChoice::Refuse
+    } else {
+        ApiKeyChoice::Bearer(key.to_owned())
+    }
+}
+
+fn named_ollama_catalog(base: &str) -> NamedOllamaCatalog {
+    let trimmed = base.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return NamedOllamaCatalog::ListModels;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let hostport = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority);
+    let Some((host, port)) = split_host_port(hostport) else {
+        return NamedOllamaCatalog::ListModels;
+    };
+    if port != 11434 {
+        return NamedOllamaCatalog::ListModels;
+    }
+    let kind = if host.eq_ignore_ascii_case("127.0.0.1") {
+        OllamaHost::V4
+    } else if host.eq_ignore_ascii_case("localhost") {
+        // Dial 127.0.0.1 with no DNS so a hosts file cannot leave loopback.
+        OllamaHost::Localhost
+    } else if host.eq_ignore_ascii_case("::1") {
+        OllamaHost::V6
+    } else if host.eq_ignore_ascii_case("0.0.0.0") {
+        OllamaHost::Unspec
+    } else {
+        return NamedOllamaCatalog::ListModels;
+    };
+    if scheme.eq_ignore_ascii_case("https")
+        && matches!(
+            kind,
+            OllamaHost::V4 | OllamaHost::Localhost | OllamaHost::V6
+        )
+    {
+        return NamedOllamaCatalog::Skip;
+    }
+    if !scheme.eq_ignore_ascii_case("http") {
+        return NamedOllamaCatalog::ListModels;
+    }
+    match kind {
+        OllamaHost::V4 | OllamaHost::Localhost => {
+            show_target(SocketAddr::from((Ipv4Addr::LOCALHOST, 11434)))
+        }
+        OllamaHost::V6 => show_target(SocketAddr::from((Ipv6Addr::LOCALHOST, 11434))),
+        OllamaHost::Unspec => NamedOllamaCatalog::ListModels,
+    }
+}
+
+enum OllamaHost {
+    V4,
+    Localhost,
+    V6,
+    Unspec,
+}
+
+fn show_target(addr: SocketAddr) -> NamedOllamaCatalog {
+    NamedOllamaCatalog::Show {
+        url: format!("http://{addr}/api/show"),
+        addr,
+    }
+}
+
+fn split_host_port(hostport: &str) -> Option<(&str, u16)> {
+    if let Some(rest) = hostport.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = after.strip_prefix(':')?.parse().ok()?;
+        return Some((host, port));
+    }
+    let (host, port) = hostport.rsplit_once(':')?;
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port.parse().ok()?))
+}
+
+async fn ollama_show(
+    addr: SocketAddr,
+    url: &str,
+    api_key: Option<String>,
+    model_id: &str,
+) -> HostCatalogHints {
+    let path = origin_form_path(url);
+    let model_id = model_id.to_owned();
+    let joined =
+        tokio::task::spawn_blocking(move || show_blocking(addr, path, api_key, model_id)).await;
+    joined.unwrap_or_default()
+}
+
+fn origin_form_path(url: &str) -> String {
+    let Some((_, rest)) = url.split_once("://") else {
+        return "/api/show".to_owned();
+    };
+    match rest.find('/') {
+        Some(index) => rest[index..].to_owned(),
+        None => "/api/show".to_owned(),
+    }
+}
+
+fn show_blocking(
+    addr: SocketAddr,
+    path: String,
+    api_key: Option<String>,
+    model_id: String,
+) -> HostCatalogHints {
+    try_show(addr, &path, api_key.as_deref(), &model_id).unwrap_or_default()
+}
+
+fn try_show(
+    addr: SocketAddr,
+    path: &str,
+    api_key: Option<&str>,
+    model_id: &str,
+) -> Option<HostCatalogHints> {
+    let mut stream = TcpStream::connect_timeout(&addr, OLLAMA_SHOW_READ_TIMEOUT).ok()?;
+    stream
+        .set_read_timeout(Some(OLLAMA_SHOW_READ_TIMEOUT))
+        .ok()?;
+    stream
+        .set_write_timeout(Some(OLLAMA_SHOW_READ_TIMEOUT))
+        .ok()?;
+    let body = serde_json::to_vec(&serde_json::json!({ "name": model_id })).ok()?;
+    let host = addr.to_string();
+    let mut head = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(key) = api_key {
+        head.push_str("Authorization: Bearer ");
+        head.push_str(key);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    let mut bytes = Vec::with_capacity(head.len() + body.len());
+    bytes.extend_from_slice(head.as_bytes());
+    bytes.extend_from_slice(&body);
+    stream.write_all(&bytes).ok()?;
+    let (headers, prefix) = read_show_headers(&mut stream).ok()??;
+    let body = match parse_show_headers(&headers)? {
+        ShowFraming::Length(len) => read_show_body(&mut stream, prefix, len)?,
+        ShowFraming::Chunked => read_chunked_body(&mut stream, prefix)?,
+    };
+    let value: Value = serde_json::from_slice(&body).ok()?;
+    Some(HostCatalogHints {
+        advertised_context_tokens: crate::advertised_context_from_ollama_show(&value),
+        supports_vision: crate::vision_from_ollama_show(&value),
     })
+}
+
+fn read_show_headers(stream: &mut TcpStream) -> std::io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    loop {
+        if buf.len() >= OLLAMA_SHOW_HEADER_CAP {
+            return Ok(None);
+        }
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let room = OLLAMA_SHOW_HEADER_CAP - buf.len();
+        let take = n.min(room);
+        buf.extend_from_slice(&tmp[..take]);
+        if let Some(end) = header_break(&buf) {
+            let mut prefix = buf.split_off(end);
+            if take < n {
+                prefix.extend_from_slice(&tmp[take..n]);
+            }
+            return Ok(Some((buf, prefix)));
+        }
+        if take < n {
+            return Ok(None);
+        }
+    }
+}
+
+fn header_break(buf: &[u8]) -> Option<usize> {
+    buf.windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|index| index + 4)
+}
+
+enum ShowFraming {
+    Length(u64),
+    Chunked,
+}
+
+fn parse_show_headers(headers: &[u8]) -> Option<ShowFraming> {
+    let text = std::str::from_utf8(headers).ok()?;
+    let mut lines = text.split("\r\n");
+    let status = lines.next()?;
+    let mut parts = status.split_whitespace();
+    let _version = parts.next()?;
+    if parts.next()? != "200" {
+        return None;
+    }
+    let mut lengths = Vec::new();
+    let mut encodings = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (name, value) = line.split_once(':')?;
+        let value = value.trim();
+        if name.trim().eq_ignore_ascii_case("transfer-encoding") {
+            encodings.push(value.to_owned());
+        } else if name.trim().eq_ignore_ascii_case("content-length") {
+            lengths.push(value.to_owned());
+        }
+    }
+    if !encodings.is_empty() {
+        // Go's net/http omits Content-Length and sends one `chunked`
+        // value once the JSON exceeds its 2048-byte buffer. Any other
+        // transfer coding, a second TE header, or TE plus Content-Length
+        // is not that response.
+        if encodings.len() != 1 || !lengths.is_empty() {
+            return None;
+        }
+        if encodings[0].eq_ignore_ascii_case("chunked") {
+            return Some(ShowFraming::Chunked);
+        }
+        return None;
+    }
+    if lengths.len() != 1 {
+        return None;
+    }
+    let value = &lengths[0];
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let len: u64 = value.parse().ok()?;
+    if len > OLLAMA_SHOW_BODY_CAP as u64 {
+        return None;
+    }
+    Some(ShowFraming::Length(len))
+}
+
+fn read_show_body(stream: &mut TcpStream, prefix: Vec<u8>, len: u64) -> Option<Vec<u8>> {
+    let len = usize::try_from(len).ok()?;
+    if prefix.len() > len {
+        return None;
+    }
+    let mut body = vec![0u8; len];
+    body[..prefix.len()].copy_from_slice(&prefix);
+    if prefix.len() < len {
+        stream.read_exact(&mut body[prefix.len()..]).ok()?;
+    }
+    Some(body)
+}
+
+struct ShowReader<'a> {
+    stream: &'a mut TcpStream,
+    pending: Vec<u8>,
+    pos: usize,
+    scratch: [u8; 1024],
+}
+
+impl<'a> ShowReader<'a> {
+    fn new(stream: &'a mut TcpStream, prefix: Vec<u8>) -> Self {
+        Self {
+            stream,
+            pending: prefix,
+            pos: 0,
+            scratch: [0u8; 1024],
+        }
+    }
+
+    fn fill(&mut self) -> Option<()> {
+        if self.pos < self.pending.len() {
+            return Some(());
+        }
+        let n = self.stream.read(&mut self.scratch).ok()?;
+        if n == 0 {
+            return None;
+        }
+        self.pending.clear();
+        self.pending.extend_from_slice(&self.scratch[..n]);
+        self.pos = 0;
+        Some(())
+    }
+
+    fn read_exact(&mut self, out: &mut [u8]) -> Option<()> {
+        let mut filled = 0;
+        while filled < out.len() {
+            if self.pos >= self.pending.len() {
+                self.fill()?;
+            }
+            let n = (self.pending.len() - self.pos).min(out.len() - filled);
+            out[filled..filled + n].copy_from_slice(&self.pending[self.pos..self.pos + n]);
+            self.pos += n;
+            filled += n;
+        }
+        Some(())
+    }
+
+    fn read_line(&mut self, max: usize) -> Option<Vec<u8>> {
+        let mut line = Vec::new();
+        loop {
+            if line.len() >= max {
+                return None;
+            }
+            let mut byte = [0u8; 1];
+            self.read_exact(&mut byte)?;
+            if byte[0] == b'\n' {
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                    return Some(line);
+                }
+                return None;
+            }
+            line.push(byte[0]);
+        }
+    }
+}
+
+fn chunk_size(line: &[u8]) -> Option<u64> {
+    let line = std::str::from_utf8(line).ok()?;
+    let hex_len = line
+        .bytes()
+        .position(|byte| !byte.is_ascii_hexdigit())
+        .unwrap_or(line.len());
+    if hex_len == 0 {
+        return None;
+    }
+    let rest = &line[hex_len..];
+    if !rest.is_empty() && !rest.starts_with(';') {
+        return None;
+    }
+    u64::from_str_radix(&line[..hex_len], 16).ok()
+}
+
+fn read_chunked_body(stream: &mut TcpStream, prefix: Vec<u8>) -> Option<Vec<u8>> {
+    let mut reader = ShowReader::new(stream, prefix);
+    let mut body = Vec::new();
+    loop {
+        let line = reader.read_line(256)?;
+        let size = chunk_size(&line)?;
+        if size == 0 {
+            // Last chunk has no chunk-data. Trailers end at an empty line.
+            let mut budget = OLLAMA_SHOW_HEADER_CAP;
+            loop {
+                let trailer = reader.read_line(budget)?;
+                if trailer.is_empty() {
+                    return Some(body);
+                }
+                budget = budget.checked_sub(trailer.len().saturating_add(2))?;
+            }
+        }
+        if size > OLLAMA_SHOW_BODY_CAP as u64 {
+            return None;
+        }
+        let size = usize::try_from(size).ok()?;
+        if body.len().saturating_add(size) > OLLAMA_SHOW_BODY_CAP {
+            return None;
+        }
+        let start = body.len();
+        body.resize(start + size, 0);
+        reader.read_exact(&mut body[start..])?;
+        let mut crlf = [0u8; 2];
+        reader.read_exact(&mut crlf)?;
+        if crlf != *b"\r\n" {
+            return None;
+        }
+    }
 }
 
 /// Merge a CLI `--advertised-context` flag over a catalog lookup.
@@ -309,6 +727,9 @@ fn wire_client_for(
     api_key: Option<&str>,
     provider: &str,
 ) -> Result<WireClient, ProbeError> {
+    // The compat profile does not set read_timeout_secs. wiremux's 120
+    // second read is an idle gap, not a total cap. One streaming probe
+    // call stops at 180 seconds (STREAMING_PROBE_DEADLINE).
     if is_anthropic_cloud_host(base_url) {
         return anthropic_client(api_key);
     }
@@ -2198,5 +2619,319 @@ mod tests {
                 finish: ProbeFinish::Stop,
             })
         );
+    }
+
+    #[test]
+    fn ollama_show_url_keeps_ipv6_brackets() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+        match named_ollama_catalog("http://[::1]:11434/v1") {
+            NamedOllamaCatalog::Show { addr, url } => {
+                assert_eq!(url, "http://[::1]:11434/api/show");
+                assert_eq!(addr, SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 11434));
+                assert_eq!(addr.to_string(), "[::1]:11434");
+                assert_ne!(addr.to_string(), "::1:11434");
+            }
+            other => panic!("expected Show, got {other:?}"),
+        }
+        match named_ollama_catalog("HTTP://127.0.0.1:11434/v1") {
+            NamedOllamaCatalog::Show { addr, url } => {
+                assert_eq!(url, "http://127.0.0.1:11434/api/show");
+                assert_eq!(addr, SocketAddr::from((Ipv4Addr::LOCALHOST, 11434)));
+            }
+            other => panic!("expected Show, got {other:?}"),
+        }
+        match named_ollama_catalog("http://localhost:11434/v1") {
+            NamedOllamaCatalog::Show { addr, url } => {
+                assert_eq!(url, "http://127.0.0.1:11434/api/show");
+                assert_eq!(addr, SocketAddr::from((Ipv4Addr::LOCALHOST, 11434)));
+                assert_eq!(addr.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+            }
+            other => panic!("expected Show, got {other:?}"),
+        }
+        assert!(matches!(
+            named_ollama_catalog("https://127.0.0.1:11434/v1"),
+            NamedOllamaCatalog::Skip
+        ));
+        assert!(matches!(
+            named_ollama_catalog("https://localhost:11434/v1"),
+            NamedOllamaCatalog::Skip
+        ));
+        assert!(matches!(
+            named_ollama_catalog("https://[::1]:11434/v1"),
+            NamedOllamaCatalog::Skip
+        ));
+        assert!(matches!(
+            named_ollama_catalog("http://0.0.0.0:11434/v1"),
+            NamedOllamaCatalog::ListModels
+        ));
+        match named_ollama_catalog("http://user:pass@127.0.0.1:11434/v1") {
+            NamedOllamaCatalog::Show { addr, .. } => {
+                assert_eq!(addr, SocketAddr::from((Ipv4Addr::LOCALHOST, 11434)));
+            }
+            other => panic!("userinfo must still dial loopback, got {other:?}"),
+        }
+    }
+
+    #[derive(Debug)]
+    struct ShowHit {
+        method: String,
+        path: String,
+        show_name: Option<String>,
+    }
+
+    fn content_length_header(head: &str) -> Option<usize> {
+        head.lines().find_map(|line| {
+            let line = line.trim();
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse().ok())
+                .flatten()
+        })
+    }
+
+    fn read_framed(stream: &mut std::net::TcpStream) -> (String, Vec<u8>) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        let header_end = loop {
+            match stream.read(&mut tmp) {
+                Ok(0) | Err(_) => {
+                    return (String::from_utf8_lossy(&buf).into_owned(), Vec::new());
+                }
+                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            }
+            if let Some(index) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+                break index + 4;
+            }
+            if buf.len() > 64 * 1024 {
+                break buf.len();
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..header_end.min(buf.len())]).into_owned();
+        let mut body = buf[header_end.min(buf.len())..].to_vec();
+        if let Some(len) = content_length_header(&head) {
+            while body.len() < len {
+                match stream.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => body.extend_from_slice(&tmp[..n]),
+                }
+            }
+            body.truncate(len);
+        }
+        (head, body)
+    }
+
+    fn write_json(stream: &mut std::net::TcpStream, body: &[u8]) {
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(body);
+    }
+
+    fn write_chunked_json(stream: &mut std::net::TcpStream, body: &[u8]) {
+        assert!(
+            body.len() > 2048,
+            "chunked fixture must be larger than Go's 2048-byte buffer"
+        );
+        let mut framed = Vec::new();
+        framed.extend_from_slice(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        );
+        for chunk in body.chunks(1024) {
+            framed.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+            framed.extend_from_slice(chunk);
+            framed.extend_from_slice(b"\r\n");
+        }
+        framed.extend_from_slice(b"0\r\n\r\n");
+        assert!(
+            !framed
+                .windows(15)
+                .any(|window| window.eq_ignore_ascii_case(b"content-length")),
+            "chunked fixture must not send Content-Length"
+        );
+        let _ = stream.write_all(&framed);
+    }
+
+    fn ollama_show_port() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
+    #[tokio::test]
+    async fn named_ollama_model_shows_only_that_id() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _port = ollama_show_port().lock().await;
+        let listener = match TcpListener::bind("127.0.0.1:11434") {
+            Ok(listener) => listener,
+            Err(err) => {
+                eprintln!("skip: 127.0.0.1:11434 is in use ({err})");
+                return;
+            }
+        };
+        let models = br#"{"data":[{"id":"llama3.2:3b"},{"id":"qwen2.5:7b"}]}"#.to_vec();
+        let show = br#"{"model_info":{"llama.context_length":8192},"details":{"families":["llava-vision"]}}"#.to_vec();
+        let empty = br"{}".to_vec();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_thread = Arc::clone(&seen);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let server = thread::spawn(move || {
+            listener.set_nonblocking(true).expect("nonblocking");
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !stop_thread.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let (head, body) = read_framed(&mut stream);
+                        let line = head.lines().next().unwrap_or("").trim();
+                        let mut parts = line.split_whitespace();
+                        let method = parts.next().unwrap_or("").to_owned();
+                        let path = parts.next().unwrap_or("").to_owned();
+                        let show_name = if method == "POST" && path == "/api/show" {
+                            serde_json::from_slice::<serde_json::Value>(&body)
+                                .ok()
+                                .and_then(|value| {
+                                    value
+                                        .get("name")
+                                        .and_then(|name| name.as_str())
+                                        .map(str::to_owned)
+                                })
+                        } else {
+                            None
+                        };
+                        if let Ok(mut log) = seen_thread.lock() {
+                            log.push(ShowHit {
+                                method: method.clone(),
+                                path: path.clone(),
+                                show_name: show_name.clone(),
+                            });
+                        }
+                        let response: &[u8] = if method == "GET" && path.contains("/models") {
+                            &models
+                        } else if show_name.as_deref() == Some("llama3.2:3b") {
+                            &show
+                        } else {
+                            &empty
+                        };
+                        write_json(&mut stream, response);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let hints = tokio::time::timeout(
+            Duration::from_secs(3),
+            resolve_host_catalog(None, None, "http://127.0.0.1:11434/v1", None, "llama3.2:3b"),
+        )
+        .await
+        .expect("catalog returned");
+        stop.store(true, Ordering::Relaxed);
+        server.join().expect("server");
+        assert_eq!(hints.advertised_context_tokens, Some(8192));
+        assert_eq!(hints.supports_vision, Some(true));
+        let seen = seen.lock().expect("seen");
+        let shows: Vec<_> = seen
+            .iter()
+            .filter(|hit| hit.method == "POST" && hit.path == "/api/show")
+            .collect();
+        assert_eq!(shows.len(), 1, "show fan-out: {seen:?}");
+        assert_eq!(shows[0].show_name.as_deref(), Some("llama3.2:3b"));
+        assert!(
+            seen.iter()
+                .all(|hit| hit.show_name.as_deref() != Some("qwen2.5:7b")),
+            "{seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn named_ollama_chunked_show_reads_context_and_vision() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _port = ollama_show_port().lock().await;
+        let listener = match TcpListener::bind("127.0.0.1:11434") {
+            Ok(listener) => listener,
+            Err(err) => {
+                eprintln!("skip: 127.0.0.1:11434 is in use ({err})");
+                return;
+            }
+        };
+        let show = serde_json::to_vec(&serde_json::json!({
+            "model_info": {"llama.context_length": 8192},
+            "details": {"families": ["llava-vision"]},
+            "modelfile": "x".repeat(2200),
+        }))
+        .expect("json");
+        assert!(show.len() > 2048, "show body {}", show.len());
+        let show_thread = show.clone();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_thread = Arc::clone(&seen);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let server = thread::spawn(move || {
+            listener.set_nonblocking(true).expect("nonblocking");
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !stop_thread.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let (head, body) = read_framed(&mut stream);
+                        let line = head.lines().next().unwrap_or("").trim();
+                        let mut parts = line.split_whitespace();
+                        let method = parts.next().unwrap_or("").to_owned();
+                        let path = parts.next().unwrap_or("").to_owned();
+                        let show_name = if method == "POST" && path == "/api/show" {
+                            serde_json::from_slice::<serde_json::Value>(&body)
+                                .ok()
+                                .and_then(|value| {
+                                    value
+                                        .get("name")
+                                        .and_then(|name| name.as_str())
+                                        .map(str::to_owned)
+                                })
+                        } else {
+                            None
+                        };
+                        if let Ok(mut log) = seen_thread.lock() {
+                            log.push(ShowHit {
+                                method,
+                                path,
+                                show_name: show_name.clone(),
+                            });
+                        }
+                        if show_name.as_deref() == Some("llama3.2:3b") {
+                            write_chunked_json(&mut stream, &show_thread);
+                        } else {
+                            write_json(&mut stream, b"{}");
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let hints = tokio::time::timeout(
+            Duration::from_secs(3),
+            resolve_host_catalog(None, None, "http://127.0.0.1:11434/v1", None, "llama3.2:3b"),
+        )
+        .await
+        .expect("catalog returned");
+        stop.store(true, Ordering::Relaxed);
+        server.join().expect("server");
+        assert_eq!(hints.advertised_context_tokens, Some(8192));
+        assert_eq!(hints.supports_vision, Some(true));
+        let seen = seen.lock().expect("seen");
+        let shows: Vec<_> = seen
+            .iter()
+            .filter(|hit| hit.method == "POST" && hit.path == "/api/show")
+            .collect();
+        assert_eq!(shows.len(), 1, "show fan-out: {seen:?}");
+        assert_eq!(shows[0].show_name.as_deref(), Some("llama3.2:3b"));
     }
 }
