@@ -53,6 +53,8 @@ enum Command {
     /// suite and prints tools, vision, context, prompt cache, and any
     /// encode-loss line. If tools fail or are skipped, canact exits
     /// before it opens the port. The endpoint must list exactly one model.
+    /// This command does not choose among several, and it does not listen
+    /// when the list is empty or has more than one.
     Proxy(ProxyArgs),
 }
 
@@ -294,7 +296,7 @@ async fn run_proxy(args: ProxyArgs) -> Result<(), u8> {
     let profile = match wiremux::cli::load_cli_profile(&args.profile) {
         Ok(profile) => profile,
         Err(err) => {
-            eprintln!("error: {err}");
+            eprintln!("{}", profile_load_error(&args.profile, &err));
             return Err(1);
         }
     };
@@ -305,12 +307,15 @@ async fn run_proxy(args: ProxyArgs) -> Result<(), u8> {
         return Err(1);
     }
     // dump_loss matches `wiremux proxy` (off unless the flag is set).
+    // The override is the id the tools gate measured. Without it, wiremux
+    // advertises the profile id on GET /v1/models.
+    let model_id = probed.model_id.clone();
     if let Err(err) = wiremux::proxy::run(
         &args.listen,
         wiremux::Wire::ChatCompletions,
         profile,
         false,
-        None,
+        Some(model_id),
     )
     .await
     {
@@ -330,21 +335,27 @@ async fn probe_wiremux_profile(
             return Err(1);
         }
     };
-    let model = match models.as_slice() {
-        [one] => one.id.clone(),
+    let listed = match models.as_slice() {
+        [one] => one.clone(),
         many => {
-            let ids: Vec<&str> = many.iter().map(|row| row.id.as_str()).collect();
-            eprintln!("{}", missing_model_message(&ids));
+            eprintln!("{}", proxy_model_list_error(many.len()));
             return Err(1);
         }
     };
-    let client = match OpenAiCompatClient::from_resolved_profile(profile.clone(), model) {
-        Ok(client) => client,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return Err(1);
-        }
+    let hints = host_hints_from_listed(None, None, &listed);
+    let catalog = CatalogPriors {
+        advertised_context_tokens: hints.advertised_context_tokens,
+        supports_vision: hints.supports_vision,
+        supports_tools: None,
     };
+    let client =
+        match OpenAiCompatClient::from_resolved_profile(profile.clone(), &listed.id, catalog) {
+            Ok(client) => client,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return Err(1);
+            }
+        };
     let provider = client.provider().to_string();
     let model_id = client.model_id().to_string();
     let base_url = profile.http.base_url.clone().unwrap_or_default();
@@ -401,6 +412,36 @@ fn cell_word(cell: PlumbingCell) -> &'static str {
         PlumbingCell::Fail => "fail",
         PlumbingCell::Skipped => "skipped",
     }
+}
+
+fn proxy_model_list_error(count: usize) -> String {
+    format!(
+        "error: the profile endpoint listed {count} models. This command does not choose one, so it will not listen."
+    )
+}
+
+/// Path plus a short reason. Never the parser's source line or a quoted value.
+fn profile_load_error(path: &str, err: &wiremux_auth::ProfileError) -> String {
+    let reason = match err {
+        wiremux_auth::ProfileError::Io { .. } => "could not read the profile".to_string(),
+        wiremux_auth::ProfileError::Parse(_) => "could not parse the profile".to_string(),
+        wiremux_auth::ProfileError::SchemaVersion { found, max } => {
+            format!("unknown schema_version {found} (max {max})")
+        }
+        wiremux_auth::ProfileError::MissingField(field) => format!("missing {field}"),
+        wiremux_auth::ProfileError::ForbiddenKey(_) => "refused a forbidden key".to_string(),
+        wiremux_auth::ProfileError::Interpolation { field, .. } => {
+            format!("refused interpolation in {field}")
+        }
+        wiremux_auth::ProfileError::DisallowedUrl { field, .. } => {
+            format!("refused the URL in {field}")
+        }
+        wiremux_auth::ProfileError::NativeModule { field } => {
+            format!("refused a native module path in {field}")
+        }
+        wiremux_auth::ProfileError::NotFound { .. } => "profile not found".to_string(),
+    };
+    format!("error: {reason} ({path})")
 }
 
 fn proxy_loss_lines(profile: &CapabilityProfile) -> Vec<String> {
@@ -2144,5 +2185,28 @@ mod tests {
 
         profile.tool_calling.details = "Skipped: policy suite".to_string();
         assert!(super::format_proxy_card(&profile).contains("tools: skipped\n"));
+    }
+
+    #[test]
+    fn proxy_model_list_error_does_not_name_a_model_flag() {
+        for count in [0, 2] {
+            let text = super::proxy_model_list_error(count);
+            assert!(text.contains(&format!("listed {count} models")), "{text}");
+            assert!(text.contains("will not listen"), "{text}");
+            assert!(!text.contains("--model"), "{text}");
+        }
+    }
+
+    #[test]
+    fn profile_load_error_drops_quoted_sentinel() {
+        let sentinel = "canact-header-sentinel-not-sk";
+        let err = wiremux_auth::ProfileError::Parse(format!(
+            "TOML parse error at line 1: {sentinel} sk-live-should-not-print"
+        ));
+        let text = super::profile_load_error("mock.toml", &err);
+        assert!(text.contains("could not parse the profile"), "{text}");
+        assert!(text.contains("mock.toml"), "{text}");
+        assert!(!text.contains(sentinel), "{text}");
+        assert!(!text.contains("sk-live-should-not-print"), "{text}");
     }
 }

@@ -3,17 +3,39 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const SENTINEL: &str = "canact-proxy-sentinel-526";
+const HEADER_SENTINEL: &str = "canact-header-sentinel-not-sk";
+const SK_SENTINEL: &str = "sk-live-should-not-print";
+const PROBED_MODEL: &str = "mock-model";
 
 #[derive(Clone, Copy)]
 enum MockMode {
     Strong,
     Fail,
     Skipped,
+}
+
+#[derive(Clone, Copy)]
+enum ModelList {
+    One,
+    Vision,
+    Empty,
+    Two,
+}
+
+struct MockObs {
+    saw_vision: AtomicBool,
+    models: Mutex<Vec<String>>,
+}
+
+fn live_proxy_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 fn isolated_home() -> &'static std::path::Path {
@@ -47,29 +69,54 @@ fn canact() -> Command {
     cmd
 }
 
-fn start_mock(mode: MockMode) -> u16 {
+fn start_mock(mode: MockMode, list: ModelList) -> (u16, Arc<MockObs>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock");
     let port = listener.local_addr().expect("mock addr").port();
+    let obs = Arc::new(MockObs {
+        saw_vision: AtomicBool::new(false),
+        models: Mutex::new(Vec::new()),
+    });
+    let shared = Arc::clone(&obs);
     thread::spawn(move || {
         for conn in listener.incoming() {
             let Ok(mut stream) = conn else {
                 continue;
             };
+            let shared = Arc::clone(&shared);
             thread::spawn(move || {
-                let _ = answer(&mut stream, mode);
+                let _ = answer(&mut stream, mode, list, &shared);
             });
         }
     });
-    port
+    (port, obs)
 }
 
-fn answer(stream: &mut TcpStream, mode: MockMode) -> std::io::Result<()> {
+fn answer(
+    stream: &mut TcpStream,
+    mode: MockMode,
+    list: ModelList,
+    obs: &MockObs,
+) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let (head, body) = read_request(stream)?;
     let first = head.lines().next().unwrap_or("");
     let body_text = String::from_utf8_lossy(&body);
+    if body_text.contains("Look at the image") {
+        obs.saw_vision.store(true, Ordering::Relaxed);
+    }
+    if let Some(model) = json_model(&body_text) {
+        obs.models.lock().expect("models").push(model);
+    }
     if first.starts_with("GET") && first.contains("/models") {
-        return write_json(stream, 200, "OK", r#"{"data":[{"id":"mock-model"}]}"#);
+        let body = match list {
+            ModelList::One => r#"{"data":[{"id":"mock-model"}]}"#,
+            ModelList::Vision => {
+                r#"{"data":[{"id":"mock-model","architecture":{"input_modalities":["text","image"]}}]}"#
+            }
+            ModelList::Empty => r#"{"data":[]}"#,
+            ModelList::Two => r#"{"data":[{"id":"alpha"},{"id":"beta"}]}"#,
+        };
+        return write_json(stream, 200, "OK", body);
     }
     if matches!(mode, MockMode::Skipped) && body_text.contains("\"tools\":") {
         return write_json(
@@ -143,6 +190,14 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<(String, Vec<u8>)> {
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn json_model(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()?
+        .get("model")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn content_length(head: &str) -> Option<usize> {
@@ -254,7 +309,7 @@ fn snapshot(buf: &Arc<Mutex<String>>) -> String {
     buf.lock().expect("lock").clone()
 }
 
-fn post_chat(addr: &str) -> String {
+fn http_exchange(addr: &str, req: &str) -> String {
     let mut stream = TcpStream::connect(addr).unwrap_or_else(|err| panic!("connect {addr}: {err}"));
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -262,12 +317,7 @@ fn post_chat(addr: &str) -> String {
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
         .expect("write timeout");
-    let body = r#"{"model":"mock-model","messages":[{"role":"user","content":"ping"}]}"#;
-    let req = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(req.as_bytes()).expect("write post");
+    stream.write_all(req.as_bytes()).expect("write request");
     let mut buf = Vec::new();
     let mut tmp = [0u8; 2048];
     loop {
@@ -286,9 +336,38 @@ fn post_chat(addr: &str) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+fn post_chat(addr: &str, model: &str) -> String {
+    let body = format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"ping"}}]}}"#);
+    let req = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    http_exchange(addr, &req)
+}
+
+fn get_models(addr: &str) -> String {
+    let req = format!("GET /v1/models HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    http_exchange(addr, &req)
+}
+
+fn assert_context_word(stderr: &str) {
+    assert!(
+        stderr.contains("context: pass\n")
+            || stderr.contains("context: fail\n")
+            || stderr.contains("context: skipped\n"),
+        "{stderr}"
+    );
+    let context_lines = stderr
+        .lines()
+        .filter(|line| line.starts_with("context:"))
+        .count();
+    assert_eq!(context_lines, 1, "{stderr}");
+}
+
 #[test]
 fn proxy_strong_tools_prints_card_then_accepts_chat() {
-    let upstream = start_mock(MockMode::Strong);
+    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let (upstream, obs) = start_mock(MockMode::Strong, ModelList::Vision);
     let profile = write_profile(upstream);
     let listen_port = free_port();
     let listen = format!("127.0.0.1:{listen_port}");
@@ -308,20 +387,50 @@ fn proxy_strong_tools_prints_card_then_accepts_chat() {
         }
         thread::sleep(Duration::from_millis(50));
     };
-    assert!(stderr.contains("vision: skipped\n"), "{stderr}");
-    assert!(stderr.contains("context: "), "{stderr}");
+    assert!(
+        stderr.contains("vision: pass\n") || stderr.contains("vision: fail\n"),
+        "vision probe should run when the listing advertises images:\n{stderr}"
+    );
+    assert!(
+        obs.saw_vision.load(Ordering::Relaxed),
+        "vision request was not sent\n{stderr}"
+    );
+    assert!(stderr.contains("context: fail\n"), "{stderr}");
+    assert_context_word(&stderr);
     assert!(stderr.contains("prompt cache: skipped\n"), "{stderr}");
+    assert!(!stderr.contains("encode loss:"), "{stderr}");
     assert_no_sentinel(&stdout, &stderr);
     let bound = stdout
         .lines()
         .find_map(|line| line.strip_prefix("listening on "))
         .expect("listen line")
         .trim();
-    assert!(bound.starts_with("127.0.0.1:"), "{bound}");
-    let response = post_chat(bound);
+    assert_eq!(bound, listen, "proxy ignored --listen: {bound}");
+    let listed = get_models(bound);
+    assert!(
+        listed.contains("\"id\":\"mock-model\""),
+        "GET /v1/models should advertise the probed id:\n{listed}"
+    );
+    assert!(
+        !listed.contains("canact-proxy-mock"),
+        "profile id must not be the advertised model:\n{listed}"
+    );
+    let response = post_chat(bound, "other-model");
     assert!(response.contains("200"), "{response}");
     assert!(response.contains("pong"), "{response}");
     assert!(!response.contains(SENTINEL), "{response}");
+    let seen = obs.models.lock().expect("models").clone();
+    assert!(
+        seen.iter().all(|model| model == PROBED_MODEL),
+        "upstream saw a model other than the probed id: {seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|model| model == "other-model"),
+        "client model was forwarded: {seen:?}"
+    );
+    let stdout = snapshot(&running.stdout);
+    let stderr = snapshot(&running.stderr);
+    assert_no_sentinel(&stdout, &stderr);
 }
 
 #[test]
@@ -335,7 +444,8 @@ fn proxy_tools_skipped_exits_before_bind() {
 }
 
 fn assert_tools_block(mode: MockMode, tools_line: &str) {
-    let upstream = start_mock(mode);
+    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let (upstream, _) = start_mock(mode, ModelList::One);
     let profile = write_profile(upstream);
     let port = free_port();
     let listen = format!("127.0.0.1:{port}");
@@ -356,6 +466,10 @@ fn assert_tools_block(mode: MockMode, tools_line: &str) {
         "tools block must exit non-zero\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(stderr.contains(tools_line), "{stderr}");
+    assert!(stderr.contains("vision: skipped\n"), "{stderr}");
+    assert!(stderr.contains("context: fail\n"), "{stderr}");
+    assert_context_word(&stderr);
+    assert!(stderr.contains("prompt cache: skipped\n"), "{stderr}");
     assert!(
         !stdout.contains("listening on") && !stderr.contains("listening on"),
         "bound before the tools check\nstdout:\n{stdout}\nstderr:\n{stderr}"
@@ -387,4 +501,175 @@ fn proxy_rejects_non_loopback_before_bind() {
         assert!(!stdout.contains("listening on"), "{stdout}");
         assert!(!stderr.contains("listening on"), "{stderr}");
     }
+}
+
+fn write_profile_text(text: &str) -> std::path::PathBuf {
+    let dir = tempfile::tempdir().expect("profile dir");
+    let path = dir.path().join("mock.toml");
+    std::fs::write(&path, text).expect("write profile");
+    std::mem::forget(dir);
+    path
+}
+
+fn assert_refuses_before_bind(profile: &std::path::Path, stderr_has: &str) {
+    let port = free_port();
+    let listen = format!("127.0.0.1:{port}");
+    let out = canact()
+        .args([
+            "proxy",
+            "--profile",
+            &profile.to_string_lossy(),
+            "--listen",
+            &listen,
+        ])
+        .output()
+        .expect("spawn");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "expected non-zero\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stderr.contains(stderr_has), "{stderr}");
+    assert!(!stderr.contains("--model"), "{stderr}");
+    assert!(
+        !stdout.contains("listening on") && !stderr.contains("listening on"),
+        "{stdout}\n{stderr}"
+    );
+    assert_no_sentinel(&stdout, &stderr);
+    assert!(
+        !stdout.contains(HEADER_SENTINEL) && !stderr.contains(HEADER_SENTINEL),
+        "{stderr}"
+    );
+    assert!(
+        !stdout.contains(SK_SENTINEL) && !stderr.contains(SK_SENTINEL),
+        "{stderr}"
+    );
+    assert_not_listening(&listen);
+}
+
+#[test]
+fn proxy_empty_model_list_does_not_listen() {
+    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let (upstream, _) = start_mock(MockMode::Strong, ModelList::Empty);
+    let profile = write_profile(upstream);
+    assert_refuses_before_bind(&profile, "listed 0 models");
+}
+
+#[test]
+fn proxy_two_model_list_does_not_listen() {
+    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let (upstream, _) = start_mock(MockMode::Strong, ModelList::Two);
+    let profile = write_profile(upstream);
+    assert_refuses_before_bind(&profile, "listed 2 models");
+}
+
+#[test]
+fn proxy_broken_profile_does_not_print_the_credential_line() {
+    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let profile = write_profile_text(&format!(
+        "schema_version = 1\nid = \"broken\"\nwire = \"chat-completions\"\nbase_url = \"http://127.0.0.1:9\"\nAuthorization = \"Bearer {SK_SENTINEL}\nX-Profile-Token = \"{HEADER_SENTINEL}\n"
+    ));
+    assert_refuses_before_bind(&profile, "could not parse the profile");
+}
+
+#[test]
+fn proxy_connect_error_hides_base_url_query() {
+    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let profile = write_profile_text(&format!(
+        "schema_version = 1\nid = \"canact-proxy-mock\"\nwire = \"chat-completions\"\nbase_url = \"http://127.0.0.1:1/?token={SENTINEL}\"\nchat_path = \"/v1/chat/completions\"\nauth_scheme = \"none\"\n"
+    ));
+    assert_refuses_before_bind(&profile, "error:");
+}
+
+struct CacheSwap {
+    path: std::path::PathBuf,
+    previous: Option<Vec<u8>>,
+}
+
+impl Drop for CacheSwap {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(bytes) => {
+                let _ = std::fs::write(&self.path, bytes);
+            }
+            None => {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+}
+
+#[test]
+fn proxy_ignores_a_cached_tools_pass() {
+    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let home = tempfile::tempdir().expect("home");
+    let path_out = {
+        let mut cmd = canact();
+        cmd.env("HOME", home.path());
+        #[cfg(windows)]
+        cmd.env("USERPROFILE", home.path());
+        cmd.env("LOCALAPPDATA", home.path());
+        cmd.env("XDG_CACHE_HOME", home.path());
+        cmd.args(["cache", "path"]).output().expect("cache path")
+    };
+    let cache_path = std::path::PathBuf::from(String::from_utf8_lossy(&path_out.stdout).trim());
+    let previous = std::fs::read(&cache_path).ok();
+    let _restore = CacheSwap {
+        path: cache_path.clone(),
+        previous,
+    };
+    write_tools_pass_cache(&cache_path);
+    let (upstream, _) = start_mock(MockMode::Fail, ModelList::One);
+    let profile = write_profile(upstream);
+    let port = free_port();
+    let listen = format!("127.0.0.1:{port}");
+    let out = {
+        let mut cmd = canact();
+        cmd.env("HOME", home.path());
+        #[cfg(windows)]
+        cmd.env("USERPROFILE", home.path());
+        cmd.env("LOCALAPPDATA", home.path());
+        cmd.env("XDG_CACHE_HOME", home.path());
+        cmd.args([
+            "proxy",
+            "--profile",
+            &profile.to_string_lossy(),
+            "--listen",
+            &listen,
+        ])
+        .output()
+        .expect("spawn")
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stdout}\n{stderr}");
+    assert!(stderr.contains("tools: fail\n"), "{stderr}");
+    assert!(
+        !stdout.contains("listening on") && !stderr.contains("listening on"),
+        "{stdout}\n{stderr}"
+    );
+    assert_no_sentinel(&stdout, &stderr);
+    assert_not_listening(&listen);
+}
+
+fn write_tools_pass_cache(path: &std::path::Path) {
+    use canact::{CapabilityLevel, CapabilityProfile, ProbeCache, ProbeResult, SuiteTier};
+    let mut profile = CapabilityProfile::unprobed(PROBED_MODEL, "canact-proxy-mock");
+    let slot = profile
+        .dimension_result_mut("tool_calling")
+        .expect("tool_calling");
+    *slot = ProbeResult {
+        name: "tool_calling".to_string(),
+        score: 1.0,
+        max_score: 1.0,
+        level: CapabilityLevel::Strong,
+        details: "done".to_string(),
+        encode_loss: Vec::new(),
+    };
+    let mut cache = ProbeCache::default();
+    cache
+        .put_with_suite(profile, SuiteTier::Policy, false, None)
+        .expect("cache row");
+    cache.save(path).expect("save cache");
 }
