@@ -3,6 +3,24 @@
 release-please writes version headings from conventional commit
 titles on `main`. Do not keep an Unreleased section.
 
+## [0.14.0](https://github.com/canact/canact/compare/v0.13.1...v0.14.0) (2026-12-28)
+
+
+### Features
+
+* start the proxy only after tools work ([#527](https://github.com/canact/canact/issues/527)) ([3f49686](https://github.com/canact/canact/commit/3f496861d26ffef80f2b2e9a5272a275325d17d7))
+
+
+### Bug Fixes
+
+* do not cache a non-tool probe failure ([#519](https://github.com/canact/canact/issues/519)) ([401174f](https://github.com/canact/canact/commit/401174f933c532346ea32065fd1bb8a96ab2b10f))
+* do not spend another model or catalog call ([#520](https://github.com/canact/canact/issues/520)) ([c91af39](https://github.com/canact/canact/commit/c91af3988e3d1970aa9d6c167681e466687fa4ff))
+* drop a cached non-tool tools score ([#522](https://github.com/canact/canact/issues/522)) ([48c282b](https://github.com/canact/canact/commit/48c282b28845ffcd9fce3f546afb17c9bae55766))
+* keep host encode loss on probe results ([#510](https://github.com/canact/canact/issues/510)) ([4749f92](https://github.com/canact/canact/commit/4749f928397c638df183fcb398347b2e15f6771a))
+* name the profile when the proxy will not listen ([#528](https://github.com/canact/canact/issues/528)) ([09c8e55](https://github.com/canact/canact/commit/09c8e55ba6e5b75ed8d6f5377ed0ebac72838e07))
+* pin wiremux 0.12.7 ([#525](https://github.com/canact/canact/issues/525)) ([06b6700](https://github.com/canact/canact/commit/06b6700c9c7c2d8dab3d3ecd0120ea2725c9611e)), refs [#523](https://github.com/canact/canact/issues/523)
+* pin wiremux 0.12.8 ([#529](https://github.com/canact/canact/issues/529)) ([b2809a8](https://github.com/canact/canact/commit/b2809a8fa822af65898c80806ec02e2d97f67dda))
+
 ## [0.13.1](https://github.com/canact/canact/compare/v0.13.0...v0.13.1) (2026-12-27)
 
 
