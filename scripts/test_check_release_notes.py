@@ -116,6 +116,23 @@ def test_partial_facts_still_fail() -> None:
     assert "rate limit stops the rest of the suite" not in result.stdout
 
 
+def test_loose_stream_and_show_do_not_count() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        notes = write_notes(
+            directory,
+            "A suite host sends the same requests as 0.13.1.\n"
+            "A rate limit stops the rest of the suite.\n"
+            "The streaming catalog lists 180 seconds.\n"
+            "A named preview uses POST /api/show.\n",
+        )
+        result = run([str(notes)], directory)
+    assert result.returncode == 1, result.stdout
+    assert "stops after 180 seconds" in result.stdout
+    assert "one POST /api/show" in result.stdout
+    assert "rate limit stops the rest of the suite" not in result.stdout
+
+
 def test_unnamed_does_not_count_as_named_model() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -148,6 +165,7 @@ def main() -> int:
         test_same_requests_with_facts_passes,
         test_negated_same_requests_passes,
         test_partial_facts_still_fail,
+        test_loose_stream_and_show_do_not_count,
         test_unnamed_does_not_count_as_named_model,
         test_missing_explicit_path_fails,
     ]

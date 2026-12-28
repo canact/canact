@@ -7,19 +7,37 @@ import re
 import sys
 from pathlib import Path
 
+def has_rate_limit_stop(low: str) -> bool:
+    return "rate limit" in low and "stops the rest of the suite" in low
+
+
+def has_streaming_stop(low: str) -> bool:
+    """The streaming probe stops at 180 seconds, not a bare duration."""
+    if re.search(r"\bstream", low) is None:
+        return False
+    return re.search(r"\bstops?\s+(?:after|at)\s+180 seconds\b", low) is not None
+
+
+def has_one_named_show(low: str) -> bool:
+    """A named model is one POST /api/show, not a show path mentioned nearby."""
+    if re.search(r"\bnamed\b", low) is None:
+        return False
+    needle = "post /api/show"
+    start = 0
+    while True:
+        at = low.find(needle, start)
+        if at < 0:
+            return False
+        before = low[max(0, at - 48) : at]
+        if re.search(r"\bone\b", before):
+            return True
+        start = at + len(needle)
+
+
 FACTS = (
-    (
-        "a rate limit stops the rest of the suite",
-        lambda low: "rate limit" in low and "stops the rest of the suite" in low,
-    ),
-    (
-        "the streaming probe stops after 180 seconds",
-        lambda low: "180 seconds" in low and re.search(r"\bstream", low) is not None,
-    ),
-    (
-        "a named local model is one POST /api/show",
-        lambda low: "post /api/show" in low and re.search(r"\bnamed\b", low) is not None,
-    ),
+    ("a rate limit stops the rest of the suite", has_rate_limit_stop),
+    ("the streaming probe stops after 180 seconds", has_streaming_stop),
+    ("a named local model is one POST /api/show", has_one_named_show),
 )
 
 
