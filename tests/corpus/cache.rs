@@ -967,9 +967,14 @@ fn load_migrates_stale_no_tools_v7_to_weak_and_persists() {
     assert_eq!(got.one_shot_tool_plan.score, 0.0);
     assert_eq!(got.multi_turn_task_sequencing.level, CapabilityLevel::Weak);
     assert_eq!(got.multi_turn_task_sequencing.score, 0.0);
+    assert!(
+        got.json_output.is_unprobed_default(),
+        "{}",
+        got.json_output.details
+    );
+    assert_eq!(got.json_output.name, "json_output");
     assert_eq!(got.json_output.level, CapabilityLevel::Medium);
     assert_eq!(got.json_output.score, 0.5);
-    assert!(got.json_output.details.starts_with("Probe failed:"));
 
     let raw: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("reread")).expect("json");
@@ -980,6 +985,150 @@ fn load_migrates_stale_no_tools_v7_to_weak_and_persists() {
     assert_eq!(stored["oneShotToolPlan"]["level"], "weak");
     assert_eq!(stored["multiTurnTaskSequencing"]["level"], "weak");
     assert_eq!(stored["jsonOutput"]["level"], "medium");
+    let json_details = stored["jsonOutput"]["details"]
+        .as_str()
+        .expect("json details");
+    assert!(json_details.starts_with("Not probed"), "{json_details}");
+}
+
+#[test]
+fn load_resets_non_tool_rows_that_mention_no_tools() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("probe-cache.json");
+    let row = |name: &str, level: CapabilityLevel, score: f32, details: &str| ProbeResult {
+        name: name.to_owned(),
+        score,
+        max_score: 1.0,
+        level,
+        details: details.to_owned(),
+
+        encode_loss: Vec::new(),
+    };
+
+    let mut kept = sample_profile();
+    kept.json_output = row(
+        "json_output",
+        CapabilityLevel::Weak,
+        0.0,
+        "Model does not support tools",
+    );
+    kept.tool_calling = row(
+        "tool_calling",
+        CapabilityLevel::Weak,
+        0.0,
+        "Model does not support tools",
+    );
+    kept.vision = row(
+        "vision",
+        CapabilityLevel::Weak,
+        0.0,
+        "Skipped: vision not requested",
+    );
+    kept.search_replace = row(
+        "search_replace",
+        CapabilityLevel::Weak,
+        0.0,
+        "Skipped: host does not support tools",
+    );
+
+    let mut phrased = sample_profile();
+    phrased.model_id = "phrased".into();
+    phrased.instruction_following = row(
+        "instruction_following",
+        CapabilityLevel::Medium,
+        0.5,
+        "Probe failed: the server said does not support tools",
+    );
+    phrased.complex_tool_calling = row(
+        "complex_tool_calling",
+        CapabilityLevel::Medium,
+        0.5,
+        "Probe failed: does not support tools",
+    );
+
+    let mut cache = ProbeCache::default();
+    cache.put(kept).expect("cache id");
+    cache.put(phrased).expect("cache id");
+    cache.save(&path).expect("save");
+
+    let loaded = ProbeCache::load(&path).expect("load");
+    let got = loaded.get("m", "p").expect("kept model");
+    assert!(
+        got.json_output.is_unprobed_default(),
+        "{}",
+        got.json_output.details
+    );
+    assert_eq!(got.json_output.name, "json_output");
+    assert_eq!(got.tool_calling.level, CapabilityLevel::Weak);
+    assert_eq!(got.tool_calling.score, 0.0);
+    assert_eq!(got.tool_calling.details, "Model does not support tools");
+    assert!(!got.tool_calling.is_unprobed_default());
+    assert_eq!(got.vision.details, "Skipped: vision not requested");
+    assert_eq!(
+        got.search_replace.details,
+        "Skipped: host does not support tools"
+    );
+    assert_eq!(got.unified_diff.details, "test");
+
+    let phrased_got = loaded.get("phrased", "p").expect("phrased model");
+    assert!(
+        phrased_got.instruction_following.is_unprobed_default(),
+        "{}",
+        phrased_got.instruction_following.details
+    );
+    assert_eq!(
+        phrased_got.instruction_following.name,
+        "instruction_following"
+    );
+    assert_eq!(
+        phrased_got.complex_tool_calling.level,
+        CapabilityLevel::Weak
+    );
+    assert_eq!(phrased_got.complex_tool_calling.score, 0.0);
+    assert_eq!(
+        phrased_got.complex_tool_calling.details,
+        "Model does not support tools"
+    );
+    assert!(!phrased_got.complex_tool_calling.is_unprobed_default());
+    assert_eq!(phrased_got.json_output.details, "test");
+
+    let raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("reread")).expect("json");
+    let key = ProbeCache::cache_key("m", "p", DEFAULT_PROBE_EFFORT, PROBE_SUITE_VERSION);
+    let stored = &raw["profiles"][&key]["profile"];
+    assert!(
+        stored["jsonOutput"]["details"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("Not probed"),
+        "{}",
+        stored["jsonOutput"]["details"]
+    );
+    assert_eq!(
+        stored["toolCalling"]["details"],
+        "Model does not support tools"
+    );
+    assert_eq!(stored["toolCalling"]["level"], "weak");
+    let phrased_key =
+        ProbeCache::cache_key("phrased", "p", DEFAULT_PROBE_EFFORT, PROBE_SUITE_VERSION);
+    let stored_phrased = &raw["profiles"][&phrased_key]["profile"];
+    assert!(
+        stored_phrased["instructionFollowing"]["details"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("Not probed"),
+        "{}",
+        stored_phrased["instructionFollowing"]["details"]
+    );
+    assert_eq!(
+        stored_phrased["complexToolCalling"]["details"],
+        "Model does not support tools"
+    );
+    assert_eq!(stored_phrased["complexToolCalling"]["level"], "weak");
+    assert_eq!(
+        raw["profiles"][&key]["probeSuiteVersion"].as_u64(),
+        Some(u64::from(PROBE_SUITE_VERSION))
+    );
 }
 
 #[test]

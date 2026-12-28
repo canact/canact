@@ -389,7 +389,9 @@ impl ProbeCache {
             )));
         }
         let mut cache = Self::read_disk(path)?;
-        let migrated = cache.migrate_stale_tool_scores() | cache.migrate_stale_grader_versions();
+        let migrated = cache.migrate_stale_tool_scores()
+            | cache.migrate_non_tool_no_tools_rows()
+            | cache.migrate_stale_grader_versions();
         if migrated {
             // Keep the migrated rows in memory even when rewrite fails.
             // The next process retries migrate against the stale file.
@@ -1291,6 +1293,29 @@ impl ProbeCache {
                     probe.details = NO_TOOLS_DETAILS.to_owned();
                     probe.level = CapabilityLevel::Weak;
                     probe.score = 0.0;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// A non-tool dimension is not a tools refusal. Reset it so the next
+    /// run probes it. Skipped rows and tool-probe rows stay.
+    ///
+    /// Returns true when a row changed so [`Self::load`] can persist.
+    fn migrate_non_tool_no_tools_rows(&mut self) -> bool {
+        let mut changed = false;
+        for entry in self.profiles.values_mut() {
+            for name in DIMENSION_NAMES {
+                if TOOL_PROBE_NAMES.contains(name) {
+                    continue;
+                }
+                let reset = entry.profile.dimension_result(name).is_some_and(|probe| {
+                    !probe.is_skipped() && probe.details.contains("does not support tools")
+                });
+                if reset && let Some(slot) = entry.profile.dimension_result_mut(name) {
+                    *slot = default_probe_named(name);
                     changed = true;
                 }
             }
