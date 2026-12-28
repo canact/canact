@@ -205,7 +205,7 @@ fn resolve_probe_no_tools_is_weak_for_all_tool_probe_names() {
 }
 
 #[test]
-fn resolve_probe_non_listed_no_tools_is_medium_and_cacheable() {
+fn resolve_probe_non_listed_no_tools_is_medium_and_not_cacheable() {
     let err: Result<ProbeResult, ProbeError> =
         Err(ProbeError::Llm("does not support tools".into()));
     let (result, cacheable) = resolve_probe(err, "json_output").expect("synthesized");
@@ -213,7 +213,7 @@ fn resolve_probe_non_listed_no_tools_is_medium_and_cacheable() {
     assert_eq!(result.score, 0.5);
     assert!(result.details.starts_with("Probe failed:"), "{result:?}");
     assert_eq!(result.completed_level(), CapabilityLevel::Weak);
-    assert!(cacheable, "non-listed no-tools is still cacheable");
+    assert!(!cacheable, "a Probe failed row must not be cached");
 }
 
 #[test]
