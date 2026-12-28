@@ -1,5 +1,6 @@
 //! `canact proxy` probes tools, then binds the wiremux loopback proxy.
 
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
@@ -36,6 +37,42 @@ struct MockObs {
 fn live_proxy_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Thread mutex plus a file lock. nextest runs each test in its own process,
+/// so the mutex alone does not keep two children off the same port.
+struct LiveProxyGuard {
+    _thread: std::sync::MutexGuard<'static, ()>,
+    _file: std::fs::File,
+}
+
+fn acquire_live_proxy_lock() -> LiveProxyGuard {
+    let thread = live_proxy_lock().lock().expect("proxy lock");
+    let path = std::env::temp_dir().join("canact-proxy-live.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .expect("open proxy test lock");
+    file.lock().expect("lock proxy test file");
+    LiveProxyGuard {
+        _thread: thread,
+        _file: file,
+    }
+}
+
+fn private_cache_env(cmd: &mut Command, home: &std::path::Path) {
+    // A bare USERPROFILE makes the known-folder cache lookup fail. The CLI
+    // then uses temp_dir(), so TMP and TEMP must be this home too.
+    cmd.env("HOME", home);
+    cmd.env("USERPROFILE", home);
+    cmd.env("LOCALAPPDATA", home);
+    cmd.env("XDG_CACHE_HOME", home);
+    cmd.env("TMP", home);
+    cmd.env("TEMP", home);
+    cmd.env("TMPDIR", home);
 }
 
 fn isolated_home() -> &'static std::path::Path {
@@ -366,7 +403,7 @@ fn assert_context_word(stderr: &str) {
 
 #[test]
 fn proxy_strong_tools_prints_card_then_accepts_chat() {
-    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let _guard = acquire_live_proxy_lock();
     let (upstream, obs) = start_mock(MockMode::Strong, ModelList::Vision);
     let profile = write_profile(upstream);
     let listen_port = free_port();
@@ -444,7 +481,7 @@ fn proxy_tools_skipped_exits_before_bind() {
 }
 
 fn assert_tools_block(mode: MockMode, tools_line: &str) {
-    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let _guard = acquire_live_proxy_lock();
     let (upstream, _) = start_mock(mode, ModelList::One);
     let profile = write_profile(upstream);
     let port = free_port();
@@ -550,7 +587,7 @@ fn assert_refuses_before_bind(profile: &std::path::Path, stderr_has: &str) {
 
 #[test]
 fn proxy_empty_model_list_does_not_listen() {
-    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let _guard = acquire_live_proxy_lock();
     let (upstream, _) = start_mock(MockMode::Strong, ModelList::Empty);
     let profile = write_profile(upstream);
     assert_refuses_before_bind(&profile, "listed 0 models");
@@ -558,7 +595,7 @@ fn proxy_empty_model_list_does_not_listen() {
 
 #[test]
 fn proxy_two_model_list_does_not_listen() {
-    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let _guard = acquire_live_proxy_lock();
     let (upstream, _) = start_mock(MockMode::Strong, ModelList::Two);
     let profile = write_profile(upstream);
     assert_refuses_before_bind(&profile, "listed 2 models");
@@ -566,7 +603,7 @@ fn proxy_two_model_list_does_not_listen() {
 
 #[test]
 fn proxy_broken_profile_does_not_print_the_credential_line() {
-    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let _guard = acquire_live_proxy_lock();
     let profile = write_profile_text(&format!(
         "schema_version = 1\nid = \"broken\"\nwire = \"chat-completions\"\nbase_url = \"http://127.0.0.1:9\"\nAuthorization = \"Bearer {SK_SENTINEL}\nX-Profile-Token = \"{HEADER_SENTINEL}\n"
     ));
@@ -575,50 +612,52 @@ fn proxy_broken_profile_does_not_print_the_credential_line() {
 
 #[test]
 fn proxy_connect_error_hides_base_url_query() {
-    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let _guard = acquire_live_proxy_lock();
     let profile = write_profile_text(&format!(
         "schema_version = 1\nid = \"canact-proxy-mock\"\nwire = \"chat-completions\"\nbase_url = \"http://127.0.0.1:1/?token={SENTINEL}\"\nchat_path = \"/v1/chat/completions\"\nauth_scheme = \"none\"\n"
     ));
     assert_refuses_before_bind(&profile, "error:");
 }
 
-struct CacheSwap {
-    path: std::path::PathBuf,
-    previous: Option<Vec<u8>>,
-}
-
-impl Drop for CacheSwap {
-    fn drop(&mut self) {
-        match &self.previous {
-            Some(bytes) => {
-                let _ = std::fs::write(&self.path, bytes);
-            }
-            None => {
-                let _ = std::fs::remove_file(&self.path);
-            }
-        }
-    }
+fn path_is_under(path: &std::path::Path, root: &std::path::Path) -> bool {
+    let path = path.to_string_lossy().to_ascii_lowercase();
+    let root = root.to_string_lossy().to_ascii_lowercase();
+    let path = path.trim_end_matches(['\\', '/']);
+    let root = root.trim_end_matches(['\\', '/']);
+    path == root || path.starts_with(&format!("{root}\\")) || path.starts_with(&format!("{root}/"))
 }
 
 #[test]
 fn proxy_ignores_a_cached_tools_pass() {
-    let _guard = live_proxy_lock().lock().expect("proxy lock");
+    let _guard = acquire_live_proxy_lock();
     let home = tempfile::tempdir().expect("home");
     let path_out = {
         let mut cmd = canact();
-        cmd.env("HOME", home.path());
-        #[cfg(windows)]
-        cmd.env("USERPROFILE", home.path());
-        cmd.env("LOCALAPPDATA", home.path());
-        cmd.env("XDG_CACHE_HOME", home.path());
+        private_cache_env(&mut cmd, home.path());
         cmd.args(["cache", "path"]).output().expect("cache path")
     };
-    let cache_path = std::path::PathBuf::from(String::from_utf8_lossy(&path_out.stdout).trim());
-    let previous = std::fs::read(&cache_path).ok();
-    let _restore = CacheSwap {
-        path: cache_path.clone(),
-        previous,
-    };
+    assert!(
+        path_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&path_out.stderr)
+    );
+    let cache_path = std::path::PathBuf::from(
+        String::from_utf8_lossy(&path_out.stdout)
+            .trim()
+            .trim_end_matches('\r'),
+    );
+    assert!(
+        path_is_under(&cache_path, home.path()),
+        "refusing to write a probe cache outside the private home: {}",
+        cache_path.display()
+    );
+    let shared_temp = std::env::temp_dir().join("canact").join("probes.json");
+    assert_ne!(
+        cache_path,
+        shared_temp,
+        "refusing to write {}",
+        shared_temp.display()
+    );
     write_tools_pass_cache(&cache_path);
     let (upstream, _) = start_mock(MockMode::Fail, ModelList::One);
     let profile = write_profile(upstream);
@@ -626,11 +665,7 @@ fn proxy_ignores_a_cached_tools_pass() {
     let listen = format!("127.0.0.1:{port}");
     let out = {
         let mut cmd = canact();
-        cmd.env("HOME", home.path());
-        #[cfg(windows)]
-        cmd.env("USERPROFILE", home.path());
-        cmd.env("LOCALAPPDATA", home.path());
-        cmd.env("XDG_CACHE_HOME", home.path());
+        private_cache_env(&mut cmd, home.path());
         cmd.args([
             "proxy",
             "--profile",
