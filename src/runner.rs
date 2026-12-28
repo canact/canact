@@ -456,75 +456,79 @@ impl<C: ProbeClient> ProbeRunner<C> {
         let mut cacheable = true;
         let tool_calling = take_probe(
             &mut cacheable,
-            wave_a.next().expect("tool_calling"),
+            reject_rate_limit(wave_a.next().expect("tool_calling"))?,
             "tool_calling",
         )?;
         let json_output = take_probe(
             &mut cacheable,
-            wave_a.next().expect("json_output"),
+            reject_rate_limit(wave_a.next().expect("json_output"))?,
             "json_output",
         )?;
         let instruction_following = take_probe(
             &mut cacheable,
-            wave_a.next().expect("instruction_following"),
+            reject_rate_limit(wave_a.next().expect("instruction_following"))?,
             "instruction_following",
         )?;
         let search_replace = take_probe(
             &mut cacheable,
-            wave_a.next().expect("search_replace"),
+            reject_rate_limit(wave_a.next().expect("search_replace"))?,
             "search_replace",
         )?;
         let unified_diff = take_probe(
             &mut cacheable,
-            wave_a.next().expect("unified_diff"),
+            reject_rate_limit(wave_a.next().expect("unified_diff"))?,
             "unified_diff",
         )?;
         let complex_tool_calling = take_probe(
             &mut cacheable,
-            wave_a.next().expect("complex_tool_calling"),
+            reject_rate_limit(wave_a.next().expect("complex_tool_calling"))?,
             "complex_tool_calling",
         )?;
         let nested_arguments = take_probe(
             &mut cacheable,
-            wave_a.next().expect("nested_arguments"),
+            reject_rate_limit(wave_a.next().expect("nested_arguments"))?,
             "nested_arguments",
         )?;
         let tool_selection = take_probe(
             &mut cacheable,
-            wave_a.next().expect("tool_selection"),
+            reject_rate_limit(wave_a.next().expect("tool_selection"))?,
             "tool_selection",
         )?;
         let streaming_tool_calls = take_probe(
             &mut cacheable,
-            wave_a.next().expect("streaming_tool_calls"),
+            reject_rate_limit(wave_a.next().expect("streaming_tool_calls"))?,
             "streaming_tool_calls",
         )?;
         let code_syntax = take_probe(
             &mut cacheable,
-            wave_a.next().expect("code_syntax"),
+            reject_rate_limit(wave_a.next().expect("code_syntax"))?,
             "code_syntax",
         )?;
         let max_tokens_compliance = take_probe(
             &mut cacheable,
-            wave_a.next().expect("max_tokens_compliance"),
+            reject_rate_limit(wave_a.next().expect("max_tokens_compliance"))?,
             "max_tokens_compliance",
         )?;
         let system_message_adherence = take_probe(
             &mut cacheable,
-            wave_a.next().expect("system_message_adherence"),
+            reject_rate_limit(wave_a.next().expect("system_message_adherence"))?,
             "system_message_adherence",
         )?;
         let token_efficiency = take_probe(
             &mut cacheable,
-            wave_a.next().expect("token_efficiency"),
+            reject_rate_limit(wave_a.next().expect("token_efficiency"))?,
             "token_efficiency",
         )?;
         let parallel_tool_scale = take_probe(
             &mut cacheable,
-            wave_a.next().expect("parallel_tool_scale"),
+            reject_rate_limit(wave_a.next().expect("parallel_tool_scale"))?,
             "parallel_tool_scale",
         )?;
-        let vision = take_probe(&mut cacheable, wave_a.next().expect("vision"), "vision")?;
+        let vision = take_probe(
+            &mut cacheable,
+            reject_rate_limit(wave_a.next().expect("vision"))?,
+            "vision",
+        )?;
 
         let skip_promoted = !self.suite.run_promoted_expensive();
         let skip_diag = !self.suite.run_diagnostics();
@@ -550,21 +554,21 @@ impl<C: ProbeClient> ProbeRunner<C> {
         let mut wave_b = reject_suite_aborts(vec![plan_r, seq_r, mem_r])?.into_iter();
         let one_shot_tool_plan = take_probe(
             &mut cacheable,
-            wave_b.next().expect("one_shot_tool_plan"),
+            reject_rate_limit(wave_b.next().expect("one_shot_tool_plan"))?,
             "one_shot_tool_plan",
         )?;
         let multi_turn_task_sequencing = take_probe(
             &mut cacheable,
-            wave_b.next().expect("multi_turn_task_sequencing"),
+            reject_rate_limit(wave_b.next().expect("multi_turn_task_sequencing"))?,
             "multi_turn_task_sequencing",
         )?;
         let multi_turn_memory = take_probe(
             &mut cacheable,
-            wave_b.next().expect("multi_turn_memory"),
+            reject_rate_limit(wave_b.next().expect("multi_turn_memory"))?,
             "multi_turn_memory",
         )?;
 
-        let ladder = {
+        let mut ladder = {
             let _permit = sem
                 .acquire()
                 .await
@@ -576,14 +580,12 @@ impl<C: ProbeClient> ProbeRunner<C> {
             )
             .await
         };
-        if matches!(ladder.error, Err(ProbeError::RateLimit { .. })) {
-            return match ladder.error {
-                Err(err) => Err(err),
-                Ok(()) => Err(ProbeError::Internal("ladder rate limit arm was Ok".into())),
-            };
-        }
-        let context_faithfulness = probes::faithfulness_from_ladder(&ladder);
-        let ladder_tokens = take_ladder(&mut cacheable, ladder)?;
+        let context_faithfulness;
+        let ladder_tokens = take_ladder(&mut cacheable, {
+            ladder.error = reject_rate_limit(std::mem::replace(&mut ladder.error, Ok(())))?;
+            context_faithfulness = probes::faithfulness_from_ladder(&ladder);
+            ladder
+        })?;
         // Cheap / auto-cheap stops after 4k. That pass is not a finished
         // 4k/8k/16k climb, so do not publish it as effectiveContextTokens.
         let effective_context_tokens = if self.suite.skip_expensive() {
@@ -600,15 +602,8 @@ impl<C: ProbeClient> ProbeRunner<C> {
                 .map_err(|_| ProbeError::Internal("probe semaphore closed unexpectedly".into()))?;
             probes::probe_max_output_tokens_opts(&self.client, opts).await
         };
-        if matches!(max_output_result, Err(ProbeError::RateLimit { .. })) {
-            return match max_output_result {
-                Err(err) => Err(err),
-                Ok(_) => Err(ProbeError::Internal(
-                    "max output rate limit arm was Ok".into(),
-                )),
-            };
-        }
-        let max_output_tokens = take_max_output(&mut cacheable, max_output_result)?;
+        let max_output_tokens =
+            take_max_output(&mut cacheable, reject_rate_limit(max_output_result)?)?;
 
         let xml_tool_calling = if tool_calling.level == CapabilityLevel::Strong {
             ProbeResult {
@@ -627,13 +622,11 @@ impl<C: ProbeClient> ProbeRunner<C> {
                 probes::probe_xml_tool_calling_opts(&self.client, opts),
             )
             .await;
-            if matches!(xml_result, Err(ProbeError::RateLimit { .. })) {
-                return match xml_result {
-                    Err(err) => Err(err),
-                    Ok(_) => Err(ProbeError::Internal("xml rate limit arm was Ok".into())),
-                };
-            }
-            take_probe(&mut cacheable, xml_result, "xml_tool_calling")?
+            take_probe(
+                &mut cacheable,
+                reject_rate_limit(xml_result)?,
+                "xml_tool_calling",
+            )?
         };
 
         let run = ProbeRun {
@@ -807,6 +800,17 @@ fn take_result_err(mut results: Vec<Result<ProbeResult, ProbeError>>, index: usi
     match results.swap_remove(index) {
         Err(err) => err,
         Ok(_) => ProbeError::Internal("suite abort index was not an error".into()),
+    }
+}
+
+/// `RateLimit` ends the suite before a later probe. Other errors are
+/// still scored. This does not sleep or log the vendor text.
+fn reject_rate_limit<T>(
+    result: Result<T, ProbeError>,
+) -> Result<Result<T, ProbeError>, ProbeError> {
+    match result {
+        Err(err @ ProbeError::RateLimit { .. }) => Err(err),
+        other => Ok(other),
     }
 }
 
@@ -2168,5 +2172,170 @@ mod probe_runner_loss_tests {
         let dir = tempfile::tempdir().expect("temp");
         let path = dir.path().join("profile.json");
         assert_persist_skips(runner.persist(&mut ProbeCache::default(), &path), &path);
+    }
+}
+
+#[cfg(test)]
+mod rate_limit_source_tests {
+    #[test]
+    fn run_detailed_passes_every_take_through_reject_rate_limit() {
+        let prod = include_str!("runner.rs")
+            .split("mod tests")
+            .next()
+            .expect("production")
+            .split("mod planned_probe_names_tests")
+            .next()
+            .expect("production");
+        let body = run_detailed_body(prod);
+        assert!(!body.contains("fn take_probe"), "{body}");
+        assert!(!body.contains("fn reject_rate_limit"));
+        let code = strip_rust_comments(body);
+        assert!(code.contains("take_probe("), "{code}");
+        assert!(code.contains("take_ladder("), "{code}");
+        assert!(code.contains("take_max_output("), "{code}");
+        assert!(
+            !code.contains("RateLimit"),
+            "run_detailed must use reject_rate_limit, not another match: {code}"
+        );
+        let missing = take_calls_missing_helper(&code, "reject_rate_limit");
+        assert!(missing.is_empty(), "{missing:?}");
+
+        let commented = "\
+fn run_detailed() {
+    let a = take_probe(x)?; // reject_rate_limit(
+    probes::probe_later();
+}
+";
+        assert!(
+            !take_calls_missing_helper(commented, "reject_rate_limit").is_empty(),
+            "a line comment must not satisfy the helper"
+        );
+        let blocked = "\
+fn run_detailed() {
+    let a = take_probe(x)?; /* reject_rate_limit( */
+    probes::probe_later();
+}
+";
+        assert!(
+            !take_calls_missing_helper(blocked, "reject_rate_limit").is_empty(),
+            "a block comment must not satisfy the helper"
+        );
+        let quoted = "\
+fn run_detailed() {
+    let a = take_probe(x)?;
+    let _s = \"reject_rate_limit(\";
+    probes::probe_later();
+}
+";
+        assert!(
+            !take_calls_missing_helper(quoted, "reject_rate_limit").is_empty(),
+            "a string must not satisfy the helper"
+        );
+        let good = "\
+fn run_detailed() {
+    let a = take_probe(reject_rate_limit(x)?)?;
+    let b = take_ladder(reject_rate_limit(y)?)?;
+    let c = take_max_output(reject_rate_limit(z)?)?;
+    probes::probe_later();
+}
+";
+        let missing = take_calls_missing_helper(good, "reject_rate_limit");
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    fn run_detailed_body(prod: &str) -> &str {
+        let start = prod.find("fn run_detailed(").expect("run_detailed");
+        let rest = &prod[start..];
+        let end = rest.find("\n    async fn gated").expect("gated");
+        &rest[..end]
+    }
+
+    fn take_calls_missing_helper(code: &str, helper: &str) -> Vec<String> {
+        let code = strip_rust_comments(code);
+        let helper_call = format!("{helper}(");
+        let needles = ["take_ladder(", "take_max_output(", "take_probe("];
+        let mut starts = Vec::new();
+        for needle in needles {
+            let mut from = 0;
+            while let Some(rel) = code[from..].find(needle) {
+                let at = from + rel;
+                let preceded_by_fn = code[..at].trim_end().ends_with("fn");
+                if !preceded_by_fn {
+                    starts.push((at, needle));
+                }
+                from = at + needle.len();
+            }
+        }
+        starts.sort_by_key(|(at, _)| *at);
+        let mut missing = Vec::new();
+        for (idx, (at, needle)) in starts.iter().enumerate() {
+            let from = at + needle.len();
+            let next_take = starts
+                .get(idx + 1)
+                .map(|(next, _)| *next)
+                .unwrap_or(code.len());
+            let next_probe = code[from..]
+                .find("probes::probe_")
+                .map(|rel| from + rel)
+                .unwrap_or(code.len());
+            let end = next_take.min(next_probe);
+            if !code[from..end].contains(&helper_call) {
+                let preview: String = code[from..end].chars().take(160).collect();
+                missing.push(format!("{needle} missing {helper_call}: {preview}"));
+            }
+        }
+        missing
+    }
+
+    /// Comments are not calls. String text is blanked so a quote is not a call.
+    fn strip_rust_comments(src: &str) -> String {
+        let bytes = src.as_bytes();
+        let mut out = String::with_capacity(src.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'/' {
+                index += 2;
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+                continue;
+            }
+            if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'*' {
+                index += 2;
+                while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
+                {
+                    index += 1;
+                }
+                index = if index + 1 < bytes.len() {
+                    index + 2
+                } else {
+                    bytes.len()
+                };
+                continue;
+            }
+            if bytes[index] == b'"' {
+                index += 1;
+                while index < bytes.len() {
+                    if bytes[index] == b'\\' {
+                        index += 1;
+                        if index < bytes.len() {
+                            index += 1;
+                        }
+                        continue;
+                    }
+                    if bytes[index] == b'"' {
+                        index += 1;
+                        break;
+                    }
+                    index += 1;
+                }
+                out.push_str("\"\"");
+                continue;
+            }
+            let ch = src[index..].chars().next().expect("char");
+            out.push(ch);
+            index += ch.len_utf8();
+        }
+        out
     }
 }

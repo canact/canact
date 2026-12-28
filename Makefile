@@ -21,6 +21,8 @@ python-test: ## Python unit tests for release and CI scripts
 	python3 scripts/test_sign_git_tag.py
 	python3 scripts/test_report_scheduled_failure.py
 	python3 scripts/test_stage_cyclonedx_sbom.py
+	python3 scripts/test_check_release_notes.py
+	python3 scripts/check-release-notes.py
 
 scoop-manifest-test: ## Scoop manifest generator tests
 	python3 scripts/test_update_scoop_manifest.py
@@ -45,3 +47,5 @@ check: ## fmt, clippy, test, deny (same as CI lint+test)
 	python3 scripts/test_sign_git_tag.py
 	python3 scripts/test_report_scheduled_failure.py
 	python3 scripts/test_stage_cyclonedx_sbom.py
+	python3 scripts/test_check_release_notes.py
+	python3 scripts/check-release-notes.py

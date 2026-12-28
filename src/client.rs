@@ -572,4 +572,280 @@ mod tests {
         assert_eq!(resp.finish, ProbeFinish::Stop);
         assert_eq!(resp.usage, Some(usage));
     }
+
+    const FIELD_CLASSES: &[&str] = &[
+        "suite writes it",
+        "host-only",
+        "copied onto ProbeResult",
+        "consumed by one grader and not stored",
+        "scoring input, not a card field",
+    ];
+
+    const REQUEST_FIELDS: &[(&str, &str)] = &[
+        ("messages", "suite writes it"),
+        ("tools", "suite writes it"),
+        ("model", "suite writes it"),
+        ("temperature", "suite writes it"),
+        ("max_tokens", "suite writes it"),
+        ("cache", "suite writes it"),
+    ];
+
+    const MESSAGE_FIELDS: &[(&str, &str)] = &[
+        ("role", "suite writes it"),
+        ("content", "suite writes it"),
+        ("tool_calls", "suite writes it"),
+        ("tool_call_id", "suite writes it"),
+        ("cache_breakpoint", "host-only"),
+    ];
+
+    const RESPONSE_FIELDS: &[(&str, &str)] = &[
+        ("text", "scoring input, not a card field"),
+        ("tool_calls", "scoring input, not a card field"),
+        ("finish", "scoring input, not a card field"),
+        ("usage", "consumed by one grader and not stored"),
+        ("encode_loss", "copied onto ProbeResult"),
+    ];
+
+    #[test]
+    fn wire_fields_are_classified() {
+        let client = include_str!("client.rs");
+        assert_classified(
+            "ProbeRequest",
+            &struct_fields(client, "ProbeRequest"),
+            REQUEST_FIELDS,
+        );
+        assert_classified(
+            "ProbeMessage",
+            &struct_fields(client, "ProbeMessage"),
+            MESSAGE_FIELDS,
+        );
+        assert_classified(
+            "ProbeResponse",
+            &struct_fields(client, "ProbeResponse"),
+            RESPONSE_FIELDS,
+        );
+
+        let decoy = "pub struct ProbeRequest {\n    // pub extra: bool,\n    pub messages: Vec<()>,\n    /* pub tools: Vec<()>, */\n}\n";
+        assert_eq!(
+            struct_fields(decoy, "ProbeRequest"),
+            vec!["messages".to_string()],
+            "a comment must not add or hide a field"
+        );
+
+        let probes = include_str!("probes/mod.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("probe production");
+        let request_fn = fn_until(probes, "fn probe_request(", "fn extract_json_from_text");
+        assert_eq!(
+            literal_fields(request_fn, "ProbeRequest"),
+            REQUEST_FIELDS
+                .iter()
+                .map(|(name, _)| (*name).to_string())
+                .collect::<Vec<_>>(),
+            "probe_request must write every ProbeRequest field"
+        );
+
+        let vision = include_str!("probes/vision.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("vision production");
+        let mut breakpoints = field_assignments(probes, "cache_breakpoint");
+        breakpoints.extend(field_assignments(vision, "cache_breakpoint"));
+        assert!(
+            !breakpoints.is_empty(),
+            "suite message builders must set cache_breakpoint"
+        );
+        assert!(
+            breakpoints
+                .iter()
+                .all(|line| line == "cache_breakpoint: false"),
+            "suite must not turn cache_breakpoint on: {breakpoints:?}"
+        );
+
+        let result_fields = struct_fields(
+            include_str!("types.rs")
+                .split("#[cfg(test)]")
+                .next()
+                .expect("types production"),
+            "ProbeResult",
+        );
+        assert!(result_fields.iter().any(|name| name == "encode_loss"));
+        assert!(result_fields.iter().all(|name| name != "usage"));
+
+        let efficiency = include_str!("probes/token_efficiency.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("token_efficiency production");
+        let efficiency_body = rust_code(fn_from(efficiency, "fn probe_token_efficiency_opts"));
+        assert!(
+            efficiency_body.contains("response.usage"),
+            "token_efficiency must read usage and not store it"
+        );
+    }
+
+    fn assert_classified(kind: &str, got: &[String], expected: &[(&str, &str)]) {
+        assert_eq!(
+            got.len(),
+            expected.len(),
+            "{kind} field count changed; classify the new field in the expected list"
+        );
+        for (got_name, (want, label)) in got.iter().zip(expected.iter().copied()) {
+            assert_eq!(got_name, want, "{kind}");
+            assert!(
+                FIELD_CLASSES.contains(&label),
+                "{kind}.{want} class {label:?} is not one of {FIELD_CLASSES:?}"
+            );
+        }
+    }
+
+    fn struct_fields(src: &str, name: &str) -> Vec<String> {
+        field_names(&rust_code(struct_body(src, name)))
+    }
+
+    fn struct_body<'a>(src: &'a str, name: &str) -> &'a str {
+        let marker = format!("pub struct {name} {{");
+        let start = src.find(&marker).unwrap_or_else(|| panic!("struct {name}"));
+        let rest = &src[start + marker.len()..];
+        let end = rest.find("\n}").unwrap_or_else(|| panic!("end of {name}"));
+        &rest[..end]
+    }
+
+    fn field_names(body: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for line in body.lines() {
+            let Some(rest) = line.trim().strip_prefix("pub ") else {
+                continue;
+            };
+            let name = rest.split(':').next().unwrap_or("").trim();
+            if is_ident(name) {
+                names.push(name.to_string());
+            }
+        }
+        names
+    }
+
+    fn literal_fields(src: &str, struct_name: &str) -> Vec<String> {
+        let code = rust_code(src);
+        let marker = format!("{struct_name} {{");
+        let start = code
+            .find(&marker)
+            .unwrap_or_else(|| panic!("literal {struct_name}"));
+        let rest = &code[start + marker.len()..];
+        let body = until_close(rest, struct_name);
+        let mut names = Vec::new();
+        for line in body.lines() {
+            let trimmed = line.trim().trim_end_matches(',');
+            if trimmed.is_empty() {
+                continue;
+            }
+            let name = trimmed.split(':').next().unwrap_or("").trim();
+            if is_ident(name) {
+                names.push(name.to_string());
+            }
+        }
+        names
+    }
+
+    fn field_assignments(src: &str, field: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        let prefix = format!("{field}:");
+        for line in rust_code(src).lines() {
+            let trimmed = line.trim().trim_end_matches(',').trim();
+            if trimmed.starts_with(&prefix) {
+                found.push(trimmed.to_string());
+            }
+        }
+        found
+    }
+
+    fn fn_until<'a>(src: &'a str, start_needle: &str, end_needle: &str) -> &'a str {
+        let start = src
+            .find(start_needle)
+            .unwrap_or_else(|| panic!("{start_needle}"));
+        let rest = &src[start..];
+        let end = rest
+            .find(end_needle)
+            .unwrap_or_else(|| panic!("{end_needle}"));
+        &rest[..end]
+    }
+
+    fn fn_from<'a>(src: &'a str, start_needle: &str) -> &'a str {
+        let start = src
+            .find(start_needle)
+            .unwrap_or_else(|| panic!("{start_needle}"));
+        &src[start..]
+    }
+
+    fn until_close<'a>(rest: &'a str, name: &str) -> &'a str {
+        let mut offset = 0;
+        for line in rest.split_inclusive('\n') {
+            if line.trim() == "}" {
+                return &rest[..offset];
+            }
+            offset += line.len();
+        }
+        panic!("no close brace for {name}");
+    }
+
+    fn is_ident(name: &str) -> bool {
+        let mut chars = name.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        (first == '_' || first.is_ascii_alphabetic())
+            && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+    }
+
+    /// Comments are not fields. String text is blanked so a quote is not a field.
+    fn rust_code(src: &str) -> String {
+        let bytes = src.as_bytes();
+        let mut out = String::with_capacity(src.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'/' {
+                index += 2;
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+                continue;
+            }
+            if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'*' {
+                index += 2;
+                while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
+                {
+                    index += 1;
+                }
+                index = if index + 1 < bytes.len() {
+                    index + 2
+                } else {
+                    bytes.len()
+                };
+                continue;
+            }
+            if bytes[index] == b'"' {
+                index += 1;
+                while index < bytes.len() {
+                    if bytes[index] == b'\\' {
+                        index += 1;
+                        if index < bytes.len() {
+                            index += 1;
+                        }
+                        continue;
+                    }
+                    if bytes[index] == b'"' {
+                        index += 1;
+                        break;
+                    }
+                    index += 1;
+                }
+                out.push_str("\"\"");
+                continue;
+            }
+            let ch = src[index..].chars().next().expect("char");
+            out.push(ch);
+            index += ch.len_utf8();
+        }
+        out
+    }
 }

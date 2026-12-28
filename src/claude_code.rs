@@ -108,14 +108,83 @@ mod tests {
     fn login_uses_refreshing_token_for_profile() {
         let src = include_str!("claude_code.rs");
         let prod = src.split("mod tests").next().expect("production");
+        let start = prod.find("fn oauth_access_token").expect("login helper");
+        let rest = &prod[start..];
+        let end = rest.find("\n#[cfg").expect("end of login helper");
+        let body = strip_rust_comments(&rest[..end]);
         assert!(
-            prod.contains("token_for_profile(profile_id)"),
+            body.contains("token_for_profile("),
             "Claude/xAI login must refresh via token_for_profile"
         );
         assert!(
-            !prod.contains("token_for_profile_cached"),
+            !body.contains("token_for_profile_cached"),
             "cached Bearer skips token_url and leaves an expired oat"
         );
+
+        let commented = "fn oauth_access_token() {\n// token_for_profile(\n    token_for_profile_cached(id);\n}\n";
+        let stripped = strip_rust_comments(commented);
+        assert!(
+            !stripped.contains("token_for_profile("),
+            "a comment must not satisfy the login call"
+        );
+        assert!(stripped.contains("token_for_profile_cached"));
+        let quoted = "fn oauth_access_token() {\n    let _s = \"token_for_profile(\";\n}\n";
+        assert!(
+            !strip_rust_comments(quoted).contains("token_for_profile("),
+            "a string must not satisfy the login call"
+        );
+    }
+
+    /// Comments are not calls. String text is blanked so a quote is not a call.
+    fn strip_rust_comments(src: &str) -> String {
+        let bytes = src.as_bytes();
+        let mut out = String::with_capacity(src.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'/' {
+                index += 2;
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+                continue;
+            }
+            if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'*' {
+                index += 2;
+                while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
+                {
+                    index += 1;
+                }
+                index = if index + 1 < bytes.len() {
+                    index + 2
+                } else {
+                    bytes.len()
+                };
+                continue;
+            }
+            if bytes[index] == b'"' {
+                index += 1;
+                while index < bytes.len() {
+                    if bytes[index] == b'\\' {
+                        index += 1;
+                        if index < bytes.len() {
+                            index += 1;
+                        }
+                        continue;
+                    }
+                    if bytes[index] == b'"' {
+                        index += 1;
+                        break;
+                    }
+                    index += 1;
+                }
+                out.push_str("\"\"");
+                continue;
+            }
+            let ch = src[index..].chars().next().expect("char");
+            out.push(ch);
+            index += ch.len_utf8();
+        }
+        out
     }
 
     #[test]

@@ -89,6 +89,8 @@ jobs:
       - run: python3 scripts/test_sign_git_tag.py
       - run: python3 scripts/test_report_scheduled_failure.py
       - run: python3 scripts/test_stage_cyclonedx_sbom.py
+      - run: python3 scripts/test_check_release_notes.py
+      - run: python3 scripts/check-release-notes.py
 
   test:
     name: Test (${{ matrix.os }})
