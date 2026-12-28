@@ -2374,6 +2374,122 @@ mod tests {
         );
     }
 
+    fn suite_sampling_req(model: &str) -> ProbeRequest {
+        ProbeRequest {
+            messages: vec![text_message(ProbeRole::User, "hi", false)],
+            tools: Vec::new(),
+            model: model.into(),
+            temperature: Some(0.0),
+            max_tokens: Some(256),
+            cache: None,
+        }
+    }
+
+    fn profile_for(wire: &str) -> wiremux_auth::ResolvedProfile {
+        parse_profile_str(&format!(
+            "schema_version = 1\nid = \"suite\"\nwire = \"{wire}\"\nbase_url = \"https://example.invalid\"\nchat_path = \"/v1\"\nauth_scheme = \"bearer\"\n"
+        ))
+        .expect("profile")
+    }
+
+    /// A suite request sets temperature 0.0 and max_tokens 256.
+    /// Messages reject ids omit temperature. Keep ids, Responses
+    /// gpt-5.4 with no effort, and Chat grok-4.7 still send it.
+    #[test]
+    fn suite_temperature_follows_wiremux_0_12_7() {
+        let drop_line = "drop sampling.temperature: model rejects temperature";
+        let messages = profile_for("messages");
+        let omit = [
+            "claude-haiku-5-5",
+            "claude-haiku-5-5-20251001",
+            "claude-opus-4-7",
+            "claude-opus-4-8",
+            "claude-opus-5",
+            "claude-sonnet-5",
+            "claude-sonnet-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-fable-5-1",
+            "claude-fable-5-2",
+            "claude-mythos-5-1",
+            "claude-mythos-5-2",
+            "sxs-claude-opus-4-7",
+            "us.anthropic.claude-opus-4-7-v1:0",
+        ];
+        for model in omit {
+            let (bytes, report) = encode(
+                Wire::Messages,
+                &ir_request(&suite_sampling_req(model)),
+                &messages,
+            )
+            .expect("encode");
+            let body: Value = serde_json::from_slice(&bytes).expect("json");
+            assert!(
+                body.get("temperature").is_none(),
+                "{model} still sends temperature: {body}"
+            );
+            assert_eq!(body["max_tokens"], 256, "{model} {body}");
+            let lines = loss_lines(&report);
+            assert!(
+                lines.iter().any(|line| line == drop_line),
+                "{model} {lines:?}"
+            );
+        }
+        let keep = [
+            "claude-opus-5-5",
+            "claude-fable-5",
+            "claude-mythos-5",
+            "claude-haiku-5",
+            "claude",
+        ];
+        for model in keep {
+            let (bytes, report) = encode(
+                Wire::Messages,
+                &ir_request(&suite_sampling_req(model)),
+                &messages,
+            )
+            .expect("encode");
+            let body: Value = serde_json::from_slice(&bytes).expect("json");
+            assert_eq!(body["temperature"], 0.0, "{model} {body}");
+            assert_eq!(body["max_tokens"], 256, "{model} {body}");
+            let lines = loss_lines(&report);
+            assert!(
+                lines.iter().all(|line| line != drop_line),
+                "{model} {lines:?}"
+            );
+        }
+
+        let responses = profile_for("responses");
+        let (bytes, report) = encode(
+            Wire::Responses,
+            &ir_request(&suite_sampling_req("gpt-5.4")),
+            &responses,
+        )
+        .expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(body["temperature"], 0.0, "{body}");
+        assert_eq!(body["max_output_tokens"], 256, "{body}");
+        let lines = loss_lines(&report);
+        assert!(
+            lines.iter().all(|line| !line.contains("temperature")),
+            "{lines:?}"
+        );
+
+        let chat = profile_for("chat-completions");
+        let (bytes, report) = encode(
+            Wire::ChatCompletions,
+            &ir_request(&suite_sampling_req("grok-4.7")),
+            &chat,
+        )
+        .expect("encode");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(body["temperature"], 0.0, "{body}");
+        assert_eq!(body["max_tokens"], 256, "{body}");
+        assert!(body.get("stop").is_none(), "{body}");
+        let lines = loss_lines(&report);
+        assert!(lines.iter().all(|line| line != drop_line), "{lines:?}");
+    }
+
     #[test]
     fn messages_breakpoint_drop_is_an_encode_loss_line() {
         use wiremux::parse_profile_str;
