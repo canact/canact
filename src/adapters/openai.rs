@@ -2567,10 +2567,12 @@ X-Profile-Token = "canact-proxy-sentinel-526"
     }
 
     /// A suite request sets temperature 0.0 and max_tokens 256.
-    /// Messages reject ids omit temperature. Keep ids, Responses
-    /// gpt-5.4 with no effort, and Chat grok-4.7 still send it.
+    /// Messages and Converse omit it for sampling-reject ids.
+    /// Converse also omits it for `grok-4.6`, including a Bedrock
+    /// `xai.` prefix. Keep ids, Responses `gpt-5.4` with no effort,
+    /// and Chat `grok-4.7` still send it.
     #[test]
-    fn suite_temperature_follows_wiremux_0_12_7() {
+    fn suite_temperature_follows_wiremux_0_12_8() {
         let drop_line = "drop sampling.temperature: model rejects temperature";
         let messages = profile_for("messages");
         let omit = [
@@ -2662,6 +2664,119 @@ X-Profile-Token = "canact-proxy-sentinel-526"
         assert!(body.get("stop").is_none(), "{body}");
         let lines = loss_lines(&report, false);
         assert!(lines.iter().all(|line| line != drop_line), "{lines:?}");
+
+        let converse = profile_for("converse");
+        let converse_omit = [
+            "claude-haiku-5-5",
+            "claude-opus-4-7",
+            "claude-opus-5-6",
+            "claude-sonnet-5",
+            "claude-sonnet-5-5",
+            "claude-fable-5-1",
+            "claude-mythos-5-1",
+            "sxs-claude-opus-4-7",
+            "us.anthropic.claude-opus-4-7-v1:0",
+            "grok-4.6",
+            "us.xai.grok-4.6",
+            "global.xai.grok-4.6",
+        ];
+        for model in converse_omit {
+            let (bytes, report) = encode(
+                Wire::Converse,
+                &ir_request(&suite_sampling_req(model)),
+                &converse,
+            )
+            .expect("encode");
+            let body: Value = serde_json::from_slice(&bytes).expect("json");
+            assert!(
+                body.pointer("/inferenceConfig/temperature").is_none(),
+                "{model} still sends temperature: {body}"
+            );
+            assert_eq!(
+                body.pointer("/inferenceConfig/maxTokens"),
+                Some(&Value::from(256)),
+                "{model} {body}"
+            );
+            let lines = loss_lines(&report, false);
+            assert!(
+                lines.iter().any(|line| line == drop_line),
+                "{model} {lines:?}"
+            );
+        }
+        for model in ["claude-opus-5-5", "claude-fable-5", "grok-4.7"] {
+            let (bytes, report) = encode(
+                Wire::Converse,
+                &ir_request(&suite_sampling_req(model)),
+                &converse,
+            )
+            .expect("encode");
+            let body: Value = serde_json::from_slice(&bytes).expect("json");
+            assert_eq!(
+                body.pointer("/inferenceConfig/temperature"),
+                Some(&Value::from(0.0)),
+                "{model} {body}"
+            );
+            let lines = loss_lines(&report, false);
+            assert!(
+                lines.iter().all(|line| line != drop_line),
+                "{model} {lines:?}"
+            );
+        }
+    }
+
+    /// An empty tool description is omitted. A set description stays.
+    #[test]
+    fn empty_tool_description_is_omitted_on_wiremux_0_12_8() {
+        let wires = [
+            Wire::ChatCompletions,
+            Wire::Messages,
+            Wire::Responses,
+            Wire::Gemini,
+            Wire::Converse,
+        ];
+        for wire in wires {
+            for (description, present) in [("", false), ("Read a file.", true)] {
+                let req = ProbeRequest {
+                    messages: vec![text_message(ProbeRole::User, "hi", false)],
+                    tools: vec![ProbeTool {
+                        name: "read_file".into(),
+                        description: description.into(),
+                        parameters: serde_json::json!({
+                            "type": "object",
+                            "properties": {"path": {"type": "string"}},
+                            "required": ["path"]
+                        }),
+                    }],
+                    model: "probe-model".into(),
+                    temperature: Some(0.0),
+                    max_tokens: Some(256),
+                    cache: None,
+                };
+                let profile = profile_for(wire.as_str());
+                let (bytes, _) = encode(wire, &ir_request(&req), &profile).expect("encode");
+                let body: Value = serde_json::from_slice(&bytes).expect("json");
+                let found = tool_description(wire, &body);
+                assert_eq!(
+                    found.is_some(),
+                    present,
+                    "{wire:?} description {description:?} body {body}"
+                );
+                if present {
+                    assert_eq!(found.and_then(Value::as_str), Some(description));
+                }
+            }
+        }
+    }
+
+    fn tool_description(wire: Wire, body: &Value) -> Option<&Value> {
+        match wire {
+            Wire::ChatCompletions => body.pointer("/tools/0/function/description"),
+            Wire::Messages => body.pointer("/tools/0/description"),
+            Wire::Responses => body.pointer("/tools/0/description"),
+            Wire::Gemini => body.pointer("/tools/0/functionDeclarations/0/description"),
+            Wire::Converse => body.pointer("/toolConfig/tools/0/toolSpec/description"),
+            _ => None,
+        }
     }
 
     #[test]
