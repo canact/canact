@@ -93,3 +93,13 @@ the rest of that object are in [Read the card](read-the-card.md).
 Dry runs that do not call a model live in the repo
 [`examples/`](https://github.com/canact/canact/tree/main/examples)
 directory.
+
+## Local proxy
+
+Cursor, Continue, and Cline already speak Chat Completions. This command runs the probe suite, prints tools, vision, context, prompt cache, and any encode-loss line on stderr, then listens.
+
+```bash
+canact proxy --profile <wiremux-profile>
+```
+
+Set `OPENAI_BASE_URL` to `http://127.0.0.1:8787/v1`. If tools fail or are skipped, canact exits and does not open the port. `--listen` changes the address (loopback only, default `127.0.0.1:8787`). The profile endpoint must list exactly one model. This command does not choose among several, and it does not listen when the list is empty or has more than one.

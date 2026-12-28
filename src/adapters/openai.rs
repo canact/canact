@@ -12,7 +12,9 @@ use futures::StreamExt;
 use serde_json::Value;
 use wiremux::ir::{IrCache, IrItem, IrPart, IrRequest, IrSampling, IrStreamEvent, IrTool};
 use wiremux::{ClientError, ListedModel as WireListed, LossReport, TransientKind, WireClient};
-use wiremux_auth::{AnyTokenProvider, LoadOptions, StaticToken, parse_profile_str};
+use wiremux_auth::{
+    AnyTokenProvider, LoadOptions, ResolvedProfile, StaticToken, parse_profile_str,
+};
 
 use crate::catalog::ListedModel;
 use crate::client::{
@@ -39,6 +41,10 @@ pub struct OpenAiCompatClient {
     model_id: String,
     provider: String,
     catalog: CatalogPriors,
+    /// Proxy card prints loss once. `canact probe` keeps the live lines.
+    quiet_loss: bool,
+    /// Proxy errors use [`ClientError`] Display (origin only, no query).
+    origin_errors: bool,
 }
 
 impl std::fmt::Debug for OpenAiCompatClient {
@@ -89,7 +95,44 @@ impl OpenAiCompatClient {
             model_id,
             provider,
             catalog,
+            quiet_loss: false,
+            origin_errors: false,
         })
+    }
+
+    /// Probe client for an already loaded wiremux profile.
+    ///
+    /// Keeps that profile's wire and token provider. `model_id` is the
+    /// id sent on each probe request. `catalog` is the `/models` row
+    /// (`host_hints_from_listed`). Does not print the token. Encode-loss
+    /// lines stay on the response and are not printed here.
+    pub fn from_resolved_profile(
+        profile: ResolvedProfile,
+        model_id: impl Into<String>,
+        catalog: CatalogPriors,
+    ) -> Result<Self, ProbeError> {
+        let provider_name = profile.id.clone();
+        let (model_id, provider) =
+            crate::cache::validate_probe_identity(&model_id.into(), &provider_name)?;
+        let (wire, base_url) = wire_from_resolved(profile)?;
+        Ok(Self {
+            wire,
+            base_url,
+            model_id,
+            provider,
+            catalog,
+            quiet_loss: true,
+            origin_errors: true,
+        })
+    }
+
+    /// `GET` the profile's model list. Does not print the token.
+    pub async fn list_resolved_models(
+        profile: &ResolvedProfile,
+    ) -> Result<Vec<ListedModel>, ProbeError> {
+        let (wire, _) = wire_from_resolved(profile.clone())?;
+        let models = wire.list_models().await.map_err(map_client_error_origin)?;
+        Ok(models.into_iter().map(from_wire_listed).collect())
     }
 }
 
@@ -98,15 +141,17 @@ impl ProbeClient for OpenAiCompatClient {
         &self,
         req: ProbeRequest,
     ) -> impl std::future::Future<Output = Result<ProbeResponse, ProbeError>> + Send {
+        let quiet_loss = self.quiet_loss;
+        let origin_errors = self.origin_errors;
         let this = self.clone();
         async move {
             let (events, loss) = this
                 .wire
                 .send(ir_request(&req))
                 .await
-                .map_err(map_client_error)?;
+                .map_err(|err| map_wire_error(origin_errors, err))?;
             let mut response = scored_completion(events)?;
-            response.encode_loss = loss_lines(&loss);
+            response.encode_loss = loss_lines(&loss, quiet_loss);
             Ok(response)
         }
     }
@@ -115,18 +160,20 @@ impl ProbeClient for OpenAiCompatClient {
         &self,
         req: ProbeRequest,
     ) -> impl Stream<Item = Result<ProbeStreamChunk, ProbeError>> + Send {
+        let quiet_loss = self.quiet_loss;
+        let origin_errors = self.origin_errors;
         match self.wire.stream_with_loss(ir_request(&req)) {
             Err(err) => {
-                let err = map_client_error(err);
+                let err = map_wire_error(origin_errors, err);
                 futures::stream::once(async move { Err(err) }).boxed()
             }
             Ok((loss, events)) => {
-                let head = encode_loss_chunk(&loss).into_iter().map(Ok);
+                let head = encode_loss_chunk(&loss, quiet_loss).into_iter().map(Ok);
                 futures::stream::iter(head)
-                    .chain(events.filter_map(|item| async move {
+                    .chain(events.filter_map(move |item| async move {
                         match item {
                             Ok(event) => map_stream_event(event).transpose(),
-                            Err(err) => Some(Err(map_client_error(err))),
+                            Err(err) => Some(Err(map_wire_error(origin_errors, err))),
                         }
                     }))
                     .boxed()
@@ -694,6 +741,7 @@ pub async fn resolve_host_catalog(
 thread_local! {
     static CATALOG_SKIP_HTTP: Cell<bool> = const { Cell::new(false) };
     static CATALOG_LOOKUPS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static LOSS_EPRINTS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Test hook: skip catalog HTTP and record attempted bases.
@@ -720,6 +768,20 @@ impl Drop for CatalogSkipHttp {
 #[cfg(test)]
 pub(crate) fn take_catalog_lookups() -> Vec<String> {
     CATALOG_LOOKUPS.with(|lookups| lookups.replace(Vec::new()))
+}
+
+fn wire_from_resolved(profile: ResolvedProfile) -> Result<(WireClient, String), ProbeError> {
+    let base_url = profile
+        .http
+        .base_url
+        .clone()
+        .filter(|url| !url.trim().is_empty())
+        .ok_or_else(|| ProbeError::Internal("profile has no base_url".into()))?;
+    let base_url = trim_slash(base_url);
+    let provider = wiremux_auth::provider_from_profile(&profile)
+        .map_err(|err| ProbeError::Auth(redact_secrets(&err.to_string())))?;
+    let wire = WireClient::from_resolved(profile, provider).map_err(map_client_error)?;
+    Ok((wire, base_url))
 }
 
 fn wire_client_for(
@@ -925,16 +987,23 @@ fn marked_parts(content: &ProbeContent, mark: bool) -> Vec<IrPart> {
 }
 
 /// Drop and degrade lines. Preserve lines stay off the probe.
-fn loss_lines(report: &LossReport) -> Vec<String> {
+///
+/// `quiet` skips the stderr line. `canact probe` passes false. `canact proxy`
+/// passes true and prints each stored line once on its card.
+fn loss_lines(report: &LossReport, quiet: bool) -> Vec<String> {
     let lines: Vec<String> = report.lossy().iter().map(ToString::to_string).collect();
-    for line in &lines {
-        eprintln!("encode loss: {line}");
+    if !quiet {
+        for line in &lines {
+            eprintln!("encode loss: {line}");
+            #[cfg(test)]
+            LOSS_EPRINTS.with(|n| n.set(n.get() + 1));
+        }
     }
     lines
 }
 
-fn encode_loss_chunk(report: &LossReport) -> Option<ProbeStreamChunk> {
-    let lines = loss_lines(report);
+fn encode_loss_chunk(report: &LossReport, quiet: bool) -> Option<ProbeStreamChunk> {
+    let lines = loss_lines(report, quiet);
     if lines.is_empty() {
         None
     } else {
@@ -1118,6 +1187,38 @@ fn stream_chunk(event: IrStreamEvent) -> Option<ProbeStreamChunk> {
             finish: finish_from_reason(&reason),
         }),
         _ => None,
+    }
+}
+
+fn map_wire_error(origin_only: bool, err: ClientError) -> ProbeError {
+    if origin_only {
+        map_client_error_origin(err)
+    } else {
+        map_client_error(err)
+    }
+}
+
+/// [`ClientError`] Display already reduces a URL to its origin.
+/// The raw message still has `?token=` and userinfo. Proxy uses this.
+fn map_client_error_origin(err: ClientError) -> ProbeError {
+    let shown = err.to_string();
+    match err {
+        ClientError::Auth { .. } => ProbeError::Auth(shown),
+        ClientError::NotFound { .. } => ProbeError::NotFound(shown),
+        ClientError::RateLimit { retry_after, .. } => ProbeError::RateLimit {
+            retry_after,
+            message: shown,
+        },
+        ClientError::Transient {
+            kind: TransientKind::Connect,
+            ..
+        } => ProbeError::unreachable(shown),
+        ClientError::Vendor { .. } => llm_or_not_found(shown),
+        ClientError::Map(_) => {
+            ProbeError::not_found_from_message(&shown).unwrap_or(ProbeError::Internal(shown))
+        }
+        ClientError::Transport(_) | ClientError::Transient { .. } => ProbeError::Transient(shown),
+        _ => ProbeError::Transient(shown),
     }
 }
 
@@ -1315,6 +1416,79 @@ mod tests {
     use wiremux::{Wire, encode};
 
     const SECRET: &str = "sk-test-secret";
+
+    #[test]
+    fn from_resolved_profile_debug_omits_header_token() {
+        let profile = parse_profile_str(
+            r#"
+schema_version = 1
+id = "canact-proxy-mock"
+wire = "chat-completions"
+base_url = "http://127.0.0.1:9"
+chat_path = "/v1/chat/completions"
+auth_scheme = "none"
+
+[headers]
+X-Profile-Token = "canact-proxy-sentinel-526"
+"#,
+        )
+        .expect("profile");
+        let client = OpenAiCompatClient::from_resolved_profile(
+            profile,
+            "mock-model",
+            CatalogPriors {
+                supports_vision: Some(true),
+                ..CatalogPriors::default()
+            },
+        )
+        .expect("client");
+        let debug = format!("{client:?}");
+        assert!(!debug.contains("canact-proxy-sentinel-526"), "{debug}");
+        assert_eq!(client.model_id(), "mock-model");
+        assert_eq!(client.provider(), "canact-proxy-mock");
+        assert_eq!(client.catalog.supports_vision, Some(true));
+        assert!(client.quiet_loss);
+        assert!(client.origin_errors);
+        let loud = OpenAiCompatClient::new(
+            "http://127.0.0.1:9/v1",
+            None,
+            "m",
+            "local",
+            CatalogPriors::default(),
+        )
+        .expect("loud client");
+        assert!(!loud.quiet_loss);
+        assert!(!loud.origin_errors);
+    }
+
+    #[test]
+    fn quiet_loss_does_not_eprintln() {
+        let mut report = LossReport::default();
+        report.record(
+            "sampling.temperature",
+            wiremux::LossAction::Drop,
+            "model rejects temperature",
+        );
+        LOSS_EPRINTS.with(|n| n.set(0));
+        let quiet = loss_lines(&report, true);
+        assert_eq!(quiet.len(), 1, "{quiet:?}");
+        assert_eq!(LOSS_EPRINTS.with(|n| n.get()), 0);
+        let _loud = loss_lines(&report, false);
+        assert_eq!(LOSS_EPRINTS.with(|n| n.get()), 1);
+    }
+
+    #[test]
+    fn origin_error_drops_query_sentinel() {
+        let err = ClientError::Transient {
+            status: None,
+            message: "error sending request for url (http://127.0.0.1:1/v1?token=query-sentinel-not-a-key)".into(),
+            kind: TransientKind::Connect,
+        };
+        let text = map_client_error_origin(err).to_string();
+        assert!(!text.contains("query-sentinel-not-a-key"), "{text}");
+        assert!(!text.contains('?'), "{text}");
+        assert!(text.contains("127.0.0.1"), "{text}");
+    }
 
     #[test]
     fn rate_limit_keeps_retry_after_and_vendor_text() {
@@ -2291,7 +2465,7 @@ mod tests {
                 .is_none(),
             "a later system item must not gain a breakpoint, got {body}"
         );
-        let lines = loss_lines(&report);
+        let lines = loss_lines(&report, false);
         assert!(
             lines.iter().all(|line| !line.contains("later-note")),
             "loss must not move the later note, got {lines:?}"
@@ -2363,7 +2537,7 @@ mod tests {
             user.pointer("/content/0/cache_control/ttl").is_none(),
             "{body}"
         );
-        let lines = loss_lines(&report);
+        let lines = loss_lines(&report, false);
         assert_eq!(
             lines,
             vec![
@@ -2429,7 +2603,7 @@ mod tests {
                 "{model} still sends temperature: {body}"
             );
             assert_eq!(body["max_tokens"], 256, "{model} {body}");
-            let lines = loss_lines(&report);
+            let lines = loss_lines(&report, false);
             assert!(
                 lines.iter().any(|line| line == drop_line),
                 "{model} {lines:?}"
@@ -2452,7 +2626,7 @@ mod tests {
             let body: Value = serde_json::from_slice(&bytes).expect("json");
             assert_eq!(body["temperature"], 0.0, "{model} {body}");
             assert_eq!(body["max_tokens"], 256, "{model} {body}");
-            let lines = loss_lines(&report);
+            let lines = loss_lines(&report, false);
             assert!(
                 lines.iter().all(|line| line != drop_line),
                 "{model} {lines:?}"
@@ -2469,7 +2643,7 @@ mod tests {
         let body: Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(body["temperature"], 0.0, "{body}");
         assert_eq!(body["max_output_tokens"], 256, "{body}");
-        let lines = loss_lines(&report);
+        let lines = loss_lines(&report, false);
         assert!(
             lines.iter().all(|line| !line.contains("temperature")),
             "{lines:?}"
@@ -2486,7 +2660,7 @@ mod tests {
         assert_eq!(body["temperature"], 0.0, "{body}");
         assert_eq!(body["max_tokens"], 256, "{body}");
         assert!(body.get("stop").is_none(), "{body}");
-        let lines = loss_lines(&report);
+        let lines = loss_lines(&report, false);
         assert!(lines.iter().all(|line| line != drop_line), "{lines:?}");
     }
 
@@ -2507,7 +2681,7 @@ mod tests {
         )
         .expect("messages profile");
         let (_bytes, report) = encode(Wire::Messages, &ir_request(&req), &profile).expect("encode");
-        let lines = loss_lines(&report);
+        let lines = loss_lines(&report, false);
         assert!(
             lines
                 .iter()
@@ -2519,7 +2693,7 @@ mod tests {
         assert_eq!(response.finish, ProbeFinish::Stop);
         assert_eq!(response.encode_loss, lines);
         assert!(matches!(
-            encode_loss_chunk(&report),
+            encode_loss_chunk(&report, false),
             Some(ProbeStreamChunk::EncodeLoss { lines: chunk }) if chunk == lines
         ));
     }

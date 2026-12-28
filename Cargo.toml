@@ -24,7 +24,7 @@ futures = { version = "0.3", optional = true }
 [features]
 default = []
 runtime = ["dep:tokio", "dep:futures", "dep:tracing"]
-cli = ["runtime", "dep:clap", "openai", "dep:dirs", "dep:url"]
+cli = ["runtime", "dep:clap", "openai", "dep:dirs", "dep:url", "wiremux/proxy"]
 openai = ["dep:wiremux", "dep:wiremux-auth"]
 
 [dependencies.clap]
@@ -79,6 +79,11 @@ required-features = ["cli"]
 [[test]]
 name = "mcp_stdio"
 path = "tests/mcp_stdio.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "proxy"
+path = "tests/proxy.rs"
 required-features = ["cli"]
 
 [[example]]

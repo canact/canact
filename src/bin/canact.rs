@@ -1,18 +1,20 @@
 //! canact CLI. No subcommand prints help.
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use canact::{
-    CacheListRow, CapabilityLevel, CapabilityProfile, CatalogPriors, FailOn, HostOverlay,
-    HostPolicyMeta, ListedModel, McpServerOptions, OpenAiCompatClient, PlumbingMatrix, ProbeCache,
-    ProbeError, ProbeRun, ProbeRunner, ProbeTool, SuiteTier, claude_code_access_token,
-    control_character_message, finalize_key_route, host_hints_from_listed,
-    invalid_explicit_base_url, is_bedrock_provider_label, is_groq_provider_label, list_models,
-    looks_cheap, missing_cloud_key_message, missing_model_message, planned_context_rungs,
-    planned_probe_names, present_base_url, present_secret, probe_endpoint_without_key,
-    probe_tools_digest, redact_base_url, refuse_cloud_without_key, replace_control_characters,
-    resolve_api_key_from, resolve_host_catalog, run_mcp_stdio_with, shipped_profile_base_conflict,
+    CacheListRow, CapabilityLevel, CapabilityProfile, CatalogPriors, DIMENSION_NAMES, FailOn,
+    HostOverlay, HostPolicyMeta, ListedModel, McpServerOptions, OpenAiCompatClient, PlumbingCell,
+    PlumbingMatrix, PlumbingRow, ProbeCache, ProbeClient, ProbeError, ProbeResult, ProbeRun,
+    ProbeRunner, ProbeTool, SuiteTier, claude_code_access_token, control_character_message,
+    finalize_key_route, host_hints_from_listed, invalid_explicit_base_url,
+    is_bedrock_provider_label, is_groq_provider_label, list_models, looks_cheap,
+    missing_cloud_key_message, missing_model_message, planned_context_rungs, planned_probe_names,
+    present_base_url, present_secret, probe_endpoint_without_key, probe_tools_digest,
+    redact_base_url, refuse_cloud_without_key, replace_control_characters, resolve_api_key_from,
+    resolve_host_catalog, run_mcp_stdio_with, shipped_profile_base_conflict,
     should_load_claude_code_login, should_load_xai_oauth, with_route_error_label,
     xai_oauth_access_token,
 };
@@ -44,6 +46,16 @@ enum Command {
     /// Serve MCP stdio (`probe_model` returns host-policy JSON, not TTFT).
     /// A host may shell out to this command instead of enabling the cli feature.
     Mcp(McpArgs),
+    /// Probe the profile, then serve Chat Completions on loopback.
+    ///
+    /// Cursor, Continue, and Cline already speak Chat Completions. Set
+    /// OPENAI_BASE_URL to http://127.0.0.1:8787/v1. canact runs the probe
+    /// suite and prints tools, vision, context, prompt cache, and any
+    /// encode-loss line. If tools fail or are skipped, canact exits
+    /// before it opens the port. The endpoint must list exactly one model.
+    /// This command does not choose among several, and it does not listen
+    /// when the list is empty or has more than one.
+    Proxy(ProxyArgs),
 }
 
 #[derive(clap::Args)]
@@ -95,6 +107,17 @@ struct McpArgs {
     /// Let the tool pass a cache path outside the default cache directory.
     #[arg(long)]
     allow_cache: bool,
+}
+
+#[derive(clap::Args)]
+struct ProxyArgs {
+    /// Wiremux profile id or file path. The token is not printed.
+    #[arg(long)]
+    profile: String,
+
+    /// Loopback bind address (`127.0.0.1:<port>` or `localhost:<port>`).
+    #[arg(long, default_value = "127.0.0.1:8787")]
+    listen: String,
 }
 
 #[derive(clap::Args)]
@@ -252,7 +275,188 @@ fn main() -> ExitCode {
             api_key_env: args.api_key_env,
             base_url: args.base_url,
         })),
+        Command::Proxy(args) => {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+            match rt.block_on(run_proxy(args)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(code) => ExitCode::from(code),
+            }
+        }
     }
+}
+
+async fn run_proxy(args: ProxyArgs) -> Result<(), u8> {
+    if let Err(err) = wiremux::cli::parse_listen(&args.listen) {
+        eprintln!("error: {err}");
+        return Err(1);
+    }
+    let profile = match wiremux::cli::load_cli_profile(&args.profile) {
+        Ok(profile) => profile,
+        Err(err) => {
+            eprintln!("{}", profile_load_error(&args.profile, &err));
+            return Err(1);
+        }
+    };
+    let probed = probe_wiremux_profile(&profile).await?;
+    eprint!("{}", format_proxy_card(&probed));
+    let _ = io::stderr().flush();
+    if !proxy_tools_ok(&probed) {
+        return Err(1);
+    }
+    // dump_loss matches `wiremux proxy` (off unless the flag is set).
+    // The override is the id the tools gate measured. Without it, wiremux
+    // advertises the profile id on GET /v1/models.
+    let model_id = probed.model_id.clone();
+    if let Err(err) = wiremux::proxy::run(
+        &args.listen,
+        wiremux::Wire::ChatCompletions,
+        profile,
+        false,
+        Some(model_id),
+    )
+    .await
+    {
+        eprintln!("error: {err}");
+        return Err(1);
+    }
+    Ok(())
+}
+
+async fn probe_wiremux_profile(
+    profile: &wiremux::ResolvedProfile,
+) -> Result<CapabilityProfile, u8> {
+    let models = match OpenAiCompatClient::list_resolved_models(profile).await {
+        Ok(models) => models,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return Err(1);
+        }
+    };
+    let listed = match models.as_slice() {
+        [one] => one.clone(),
+        many => {
+            eprintln!("{}", proxy_model_list_error(many.len()));
+            return Err(1);
+        }
+    };
+    let hints = host_hints_from_listed(None, None, &listed);
+    let catalog = CatalogPriors {
+        advertised_context_tokens: hints.advertised_context_tokens,
+        supports_vision: hints.supports_vision,
+        supports_tools: None,
+    };
+    let client =
+        match OpenAiCompatClient::from_resolved_profile(profile.clone(), &listed.id, catalog) {
+            Ok(client) => client,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return Err(1);
+            }
+        };
+    let provider = client.provider().to_string();
+    let model_id = client.model_id().to_string();
+    let base_url = profile.http.base_url.clone().unwrap_or_default();
+    let mut runner = ProbeRunner::new(client).suite(SuiteTier::Policy);
+    if looks_cheap(&provider, &model_id, &base_url) {
+        runner = runner.throttled();
+    }
+    match runner.run().await {
+        Ok(profile) => Ok(profile),
+        Err(err) => {
+            eprintln!("error: {err}");
+            Err(1)
+        }
+    }
+}
+
+/// Tools, vision, and context use the matrix words (`pass`, `fail`, `skipped`).
+/// Prompt cache stays `skipped` because this command does not opt the suite into it.
+fn format_proxy_card(profile: &CapabilityProfile) -> String {
+    let row = PlumbingRow::from_profile(profile);
+    let mut out = format!(
+        "tools: {}\nvision: {}\ncontext: {}\nprompt cache: skipped\n",
+        cell_word(row.native_tools),
+        probe_cell(&profile.vision),
+        cell_word(row.measured_context_floor),
+    );
+    for line in proxy_loss_lines(profile) {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+fn proxy_tools_ok(profile: &CapabilityProfile) -> bool {
+    proxy_tools_word(profile) == "pass"
+}
+
+fn proxy_tools_word(profile: &CapabilityProfile) -> &'static str {
+    cell_word(PlumbingRow::from_profile(profile).native_tools)
+}
+
+fn probe_cell(probe: &ProbeResult) -> &'static str {
+    match probe.measured_level() {
+        Some(CapabilityLevel::Strong | CapabilityLevel::Medium) => "pass",
+        Some(CapabilityLevel::Weak) => "fail",
+        None => "skipped",
+    }
+}
+
+fn cell_word(cell: PlumbingCell) -> &'static str {
+    match cell {
+        PlumbingCell::Pass => "pass",
+        PlumbingCell::Degraded => "degraded",
+        PlumbingCell::Fail => "fail",
+        PlumbingCell::Skipped => "skipped",
+    }
+}
+
+fn proxy_model_list_error(count: usize) -> String {
+    format!(
+        "error: the profile endpoint listed {count} models. This command does not choose one, so it will not listen."
+    )
+}
+
+/// Path plus a short reason. Never the parser's source line or a quoted value.
+fn profile_load_error(path: &str, err: &wiremux_auth::ProfileError) -> String {
+    let reason = match err {
+        wiremux_auth::ProfileError::Io { .. } => "could not read the profile".to_string(),
+        wiremux_auth::ProfileError::Parse(_) => "could not parse the profile".to_string(),
+        wiremux_auth::ProfileError::SchemaVersion { found, max } => {
+            format!("unknown schema_version {found} (max {max})")
+        }
+        wiremux_auth::ProfileError::MissingField(field) => format!("missing {field}"),
+        wiremux_auth::ProfileError::ForbiddenKey(_) => "refused a forbidden key".to_string(),
+        wiremux_auth::ProfileError::Interpolation { field, .. } => {
+            format!("refused interpolation in {field}")
+        }
+        wiremux_auth::ProfileError::DisallowedUrl { field, .. } => {
+            format!("refused the URL in {field}")
+        }
+        wiremux_auth::ProfileError::NativeModule { field } => {
+            format!("refused a native module path in {field}")
+        }
+        wiremux_auth::ProfileError::NotFound { .. } => "profile not found".to_string(),
+    };
+    format!("error: {reason} ({path})")
+}
+
+fn proxy_loss_lines(profile: &CapabilityProfile) -> Vec<String> {
+    let mut lines = Vec::new();
+    for name in DIMENSION_NAMES {
+        let Some(probe) = profile.dimension_result(name) else {
+            continue;
+        };
+        for line in &probe.encode_loss {
+            if !lines.contains(line) {
+                lines.push(line.clone());
+            }
+        }
+    }
+    lines
 }
 
 fn cli_explicit_base_url(raw: Option<&str>) -> bool {
@@ -1923,5 +2127,86 @@ mod tests {
         assert_eq!(profile.probed_at, 22);
         assert_eq!(suite, SuiteTier::Policy);
         assert_eq!(advertised, None);
+    }
+
+    #[test]
+    fn proxy_card_uses_matrix_words_and_loss_lines() {
+        let mut profile = CapabilityProfile::unprobed("m", "p");
+        set_measured(
+            &mut profile,
+            "tool_calling",
+            canact::CapabilityLevel::Strong,
+        );
+        profile.tool_calling.encode_loss =
+            vec!["drop sampling.temperature: model rejects temperature".to_string()];
+        set_measured(&mut profile, "json_output", canact::CapabilityLevel::Strong);
+        profile.json_output.encode_loss = vec![
+            "drop sampling.temperature: model rejects temperature".to_string(),
+            "degrade sampling.max_tokens: messages requires max_tokens".to_string(),
+        ];
+        let card = super::format_proxy_card(&profile);
+        assert!(card.contains("tools: pass\n"), "{card}");
+        assert!(card.contains("vision: skipped\n"), "{card}");
+        assert!(card.contains("context: skipped\n"), "{card}");
+        assert!(card.contains("prompt cache: skipped\n"), "{card}");
+        assert_eq!(
+            card.matches("model rejects temperature").count(),
+            1,
+            "{card}"
+        );
+        assert!(
+            card.contains("degrade sampling.max_tokens: messages requires max_tokens"),
+            "{card}"
+        );
+        assert!(super::proxy_tools_ok(&profile));
+
+        set_measured(
+            &mut profile,
+            "tool_calling",
+            canact::CapabilityLevel::Medium,
+        );
+        assert!(super::proxy_tools_ok(&profile));
+        assert!(super::format_proxy_card(&profile).contains("tools: pass\n"));
+
+        set_measured(&mut profile, "tool_calling", canact::CapabilityLevel::Weak);
+        set_measured(
+            &mut profile,
+            "xml_tool_calling",
+            canact::CapabilityLevel::Strong,
+        );
+        assert!(!super::proxy_tools_ok(&profile));
+        assert!(super::format_proxy_card(&profile).contains("tools: fail\n"));
+
+        profile.tool_calling.details = "Probe failed: timeout".to_string();
+        profile.tool_calling.level = canact::CapabilityLevel::Medium;
+        profile.tool_calling.score = 0.5;
+        assert!(!super::proxy_tools_ok(&profile));
+        assert!(super::format_proxy_card(&profile).contains("tools: skipped\n"));
+
+        profile.tool_calling.details = "Skipped: policy suite".to_string();
+        assert!(super::format_proxy_card(&profile).contains("tools: skipped\n"));
+    }
+
+    #[test]
+    fn proxy_model_list_error_does_not_name_a_model_flag() {
+        for count in [0, 2] {
+            let text = super::proxy_model_list_error(count);
+            assert!(text.contains(&format!("listed {count} models")), "{text}");
+            assert!(text.contains("will not listen"), "{text}");
+            assert!(!text.contains("--model"), "{text}");
+        }
+    }
+
+    #[test]
+    fn profile_load_error_drops_quoted_sentinel() {
+        let sentinel = "canact-header-sentinel-not-sk";
+        let err = wiremux_auth::ProfileError::Parse(format!(
+            "TOML parse error at line 1: {sentinel} sk-live-should-not-print"
+        ));
+        let text = super::profile_load_error("mock.toml", &err);
+        assert!(text.contains("could not parse the profile"), "{text}");
+        assert!(text.contains("mock.toml"), "{text}");
+        assert!(!text.contains(sentinel), "{text}");
+        assert!(!text.contains("sk-live-should-not-print"), "{text}");
     }
 }

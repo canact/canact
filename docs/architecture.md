@@ -15,7 +15,7 @@ src/lib.rs          public types and re-exports
   runtime           ProbeClient, ProbeRunner, graders
                     streaming probe wall clock 180 seconds; named Ollama model shows only that id
   adapters/openai   OpenAI-compat, Anthropic, Ollama, xAI
-src/bin/canact.rs   CLI, export, and `canact mcp` (feature `cli`)
+src/bin/canact.rs   CLI, export, `canact mcp`, and `canact proxy` (feature `cli`)
   export            Aider / Cline overlays
 ```
 

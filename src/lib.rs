@@ -137,13 +137,16 @@ mod tests {
         assert!(chat.contains("let (events, loss) ="), "{chat}");
         assert!(chat.contains(".send(ir_request(&req))"), "{chat}");
         assert!(
-            chat.contains("response.encode_loss = loss_lines(&loss)"),
+            chat.contains("response.encode_loss = loss_lines(&loss, quiet_loss)"),
             "{chat}"
         );
         assert!(!binds_loss_ident(chat), "{chat}");
 
         assert!(stream.contains("self.wire.stream_with_loss("), "{stream}");
-        assert!(stream.contains("encode_loss_chunk(&loss)"), "{stream}");
+        assert!(
+            stream.contains("encode_loss_chunk(&loss, quiet_loss)"),
+            "{stream}"
+        );
         assert!(!stream.contains("self.wire.stream("), "{stream}");
         assert!(!binds_loss_ident(stream), "{stream}");
     }

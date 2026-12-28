@@ -155,6 +155,16 @@ with `--api-key-env` (the env var name), `--base-url`,
 `--allow-base-url`, and `--allow-cache`. The tool must not receive
 a raw key.
 
+## Local proxy
+
+Cursor, Continue, and Cline already speak Chat Completions. `canact proxy` runs the same probe suite first, prints a short card on stderr (tools, vision, context, prompt cache, and any encode-loss line), and only then listens.
+
+```bash
+canact proxy --profile <wiremux-profile>
+```
+
+Set `OPENAI_BASE_URL` to `http://127.0.0.1:8787/v1`. If tools fail or are skipped, canact exits and does not open the port. `--listen` changes the address (loopback only, default `127.0.0.1:8787`). The profile endpoint must list exactly one model. This command does not choose among several, and it does not listen when the list is empty or has more than one.
+
 ## Library
 
 Hosts implement `ProbeClient` and run `ProbeRunner`:
