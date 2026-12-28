@@ -590,7 +590,8 @@ fn proxy_empty_model_list_does_not_listen() {
     let _guard = acquire_live_proxy_lock();
     let (upstream, _) = start_mock(MockMode::Strong, ModelList::Empty);
     let profile = write_profile(upstream);
-    assert_refuses_before_bind(&profile, "listed 0 models");
+    let name = profile.to_string_lossy().into_owned();
+    assert_refuses_before_bind(&profile, &format!("profile {name} listed 0 models"));
 }
 
 #[test]
@@ -598,7 +599,8 @@ fn proxy_two_model_list_does_not_listen() {
     let _guard = acquire_live_proxy_lock();
     let (upstream, _) = start_mock(MockMode::Strong, ModelList::Two);
     let profile = write_profile(upstream);
-    assert_refuses_before_bind(&profile, "listed 2 models");
+    let name = profile.to_string_lossy().into_owned();
+    assert_refuses_before_bind(&profile, &format!("profile {name} listed 2 models"));
 }
 
 #[test]
