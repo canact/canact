@@ -12,7 +12,9 @@ use futures::StreamExt;
 use serde_json::Value;
 use wiremux::ir::{IrCache, IrItem, IrPart, IrRequest, IrSampling, IrStreamEvent, IrTool};
 use wiremux::{ClientError, ListedModel as WireListed, LossReport, TransientKind, WireClient};
-use wiremux_auth::{AnyTokenProvider, LoadOptions, StaticToken, parse_profile_str};
+use wiremux_auth::{
+    AnyTokenProvider, LoadOptions, ResolvedProfile, StaticToken, parse_profile_str,
+};
 
 use crate::catalog::ListedModel;
 use crate::client::{
@@ -90,6 +92,36 @@ impl OpenAiCompatClient {
             provider,
             catalog,
         })
+    }
+
+    /// Probe client for an already loaded wiremux profile.
+    ///
+    /// Keeps that profile's wire and token provider. `model_id` is the
+    /// id sent on each probe request. Does not print the token.
+    pub fn from_resolved_profile(
+        profile: ResolvedProfile,
+        model_id: impl Into<String>,
+    ) -> Result<Self, ProbeError> {
+        let provider_name = profile.id.clone();
+        let (model_id, provider) =
+            crate::cache::validate_probe_identity(&model_id.into(), &provider_name)?;
+        let (wire, base_url) = wire_from_resolved(profile)?;
+        Ok(Self {
+            wire,
+            base_url,
+            model_id,
+            provider,
+            catalog: CatalogPriors::default(),
+        })
+    }
+
+    /// `GET` the profile's model list. Does not print the token.
+    pub async fn list_resolved_models(
+        profile: &ResolvedProfile,
+    ) -> Result<Vec<ListedModel>, ProbeError> {
+        let (wire, _) = wire_from_resolved(profile.clone())?;
+        let models = wire.list_models().await.map_err(map_client_error)?;
+        Ok(models.into_iter().map(from_wire_listed).collect())
     }
 }
 
@@ -722,6 +754,20 @@ pub(crate) fn take_catalog_lookups() -> Vec<String> {
     CATALOG_LOOKUPS.with(|lookups| lookups.replace(Vec::new()))
 }
 
+fn wire_from_resolved(profile: ResolvedProfile) -> Result<(WireClient, String), ProbeError> {
+    let base_url = profile
+        .http
+        .base_url
+        .clone()
+        .filter(|url| !url.trim().is_empty())
+        .ok_or_else(|| ProbeError::Internal("profile has no base_url".into()))?;
+    let base_url = trim_slash(base_url);
+    let provider = wiremux_auth::provider_from_profile(&profile)
+        .map_err(|err| ProbeError::Auth(redact_secrets(&err.to_string())))?;
+    let wire = WireClient::from_resolved(profile, provider).map_err(map_client_error)?;
+    Ok((wire, base_url))
+}
+
 fn wire_client_for(
     base_url: &str,
     api_key: Option<&str>,
@@ -1315,6 +1361,30 @@ mod tests {
     use wiremux::{Wire, encode};
 
     const SECRET: &str = "sk-test-secret";
+
+    #[test]
+    fn from_resolved_profile_debug_omits_header_token() {
+        let profile = parse_profile_str(
+            r#"
+schema_version = 1
+id = "canact-proxy-mock"
+wire = "chat-completions"
+base_url = "http://127.0.0.1:9"
+chat_path = "/v1/chat/completions"
+auth_scheme = "none"
+
+[headers]
+X-Profile-Token = "canact-proxy-sentinel-526"
+"#,
+        )
+        .expect("profile");
+        let client =
+            OpenAiCompatClient::from_resolved_profile(profile, "mock-model").expect("client");
+        let debug = format!("{client:?}");
+        assert!(!debug.contains("canact-proxy-sentinel-526"), "{debug}");
+        assert_eq!(client.model_id(), "mock-model");
+        assert_eq!(client.provider(), "canact-proxy-mock");
+    }
 
     #[test]
     fn rate_limit_keeps_retry_after_and_vendor_text() {

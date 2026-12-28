@@ -59,6 +59,7 @@ fn root_no_args_prints_help() {
     assert!(text.contains("probe"), "{text}");
     assert!(text.contains("export"), "{text}");
     assert!(text.contains("matrix"), "{text}");
+    assert!(text.contains("proxy"), "{text}");
 }
 
 #[test]
@@ -68,6 +69,7 @@ fn root_help_mentions_probe() {
     assert!(help.contains("export"), "{help}");
     assert!(help.contains("mcp"), "{help}");
     assert!(help.contains("matrix"), "{help}");
+    assert!(help.contains("proxy"), "{help}");
 }
 
 #[test]
@@ -104,6 +106,20 @@ fn probe_help_verbose_omits_counted_dimensions() {
     let help = stdout_of(&["probe", "--help"]);
     assert!(!help.contains("20 dimensions"), "{help}");
     assert!(help.contains("one_shot_tool_plan"), "{help}");
+}
+
+#[test]
+fn proxy_help_names_profile_listen_and_base_url() {
+    let help = stdout_of(&["proxy", "--help"]);
+    assert!(help.contains("--profile"), "{help}");
+    assert!(help.contains("--listen"), "{help}");
+    assert!(help.contains("127.0.0.1:8787"), "{help}");
+    assert!(help.contains("OPENAI_BASE_URL"), "{help}");
+    assert!(help.contains("http://127.0.0.1:8787/v1"), "{help}");
+    assert!(
+        help.contains("does not open") || help.contains("before it opens"),
+        "{help}"
+    );
 }
 
 #[test]
