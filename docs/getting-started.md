@@ -42,6 +42,8 @@ canact probe --provider ollama --model llama3.2:3b --cheap --json
 The built-in Ollama URL is `http://127.0.0.1:11434/v1`. That string
 is the crate constant `OLLAMA_BASE_URL`. Nothing reads an environment
 variable of that name. Pass `--base-url` to use a different URL.
+With `--model` on that URL, the catalog call is one `POST /api/show`
+for that id. Context and vision come from that reply.
 
 `--cheap` is `--suite=policy` (host-policy fields, 4k ladder).
 `--full` adds sequencing and the 8k/16k ladder. `--suite=all`
