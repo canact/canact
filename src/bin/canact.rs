@@ -924,6 +924,11 @@ fn resolve_api_key(
 }
 
 /// Model id, plus the `/models` row when auto-pick fetched it.
+///
+/// A named `--model` does not list other installed models. For
+/// `http://127.0.0.1:11434`, `http://localhost:11434`, and
+/// `http://[::1]:11434`, catalog hints are one `/api/show`. `https`
+/// on those hosts skips the catalog. `0.0.0.0:11434` still lists.
 async fn resolve_model(
     args: &ProbeArgs,
     base_url: &str,

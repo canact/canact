@@ -107,8 +107,10 @@ Cache list, matrix, and export treat the labels in one row as one
 card. On the grok-build row, the chat labels share a card and the
 messages labels share a different card.
 
-Auth, a missing model, and connect failures abort the
-suite. Timeouts and 429/5xx stay session-local and are not cached.
+Auth, a missing model, a connect failure, and a rate limit abort the
+suite. The runner does not sleep on `Retry-After`. Timeouts and 5xx
+stay session-local and are not cached. A rate limit is not cached
+either.
 
 `--json` prints the host-policy envelope. That object is not the
 on-disk cache. The cache is `probes.json` (30-day TTL, keyed by

@@ -549,25 +549,26 @@ async fn oversize_rate_limit_is_uncacheable() {
         message: String::new(),
     }))
     .suite(SuiteTier::Policy);
-    let run = runner.run_detailed().await.expect("run_detailed");
-    assert!(
-        run.profile.max_output_tokens.is_none(),
-        "rate-limit must not invent a cap: {:?}",
-        run.profile.max_output_tokens
-    );
-    assert!(
-        !run.cacheable,
-        "429 on the oversize ask must not persist a 30-day unmeasured omit"
-    );
+    let err = runner.run_detailed().await.expect_err("rate limit aborts");
+    match err {
+        ProbeError::RateLimit {
+            retry_after,
+            message,
+        } => {
+            assert_eq!(retry_after, None);
+            assert!(message.is_empty(), "{message}");
+        }
+        other => panic!("expected RateLimit, got {other:?}"),
+    }
 
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("probe-cache.json");
     let mut cache = ProbeCache::default();
-    let wrote = run.persist(&mut cache, &path).expect("persist");
-    assert!(!wrote, "persist must skip rate-limited max_output");
+    let wrote = runner.persist(&mut cache, &path).expect("persist");
+    assert!(!wrote, "persist must skip an empty last_run");
     assert!(
         !path.exists(),
-        "cache file must not be written when max_output is rate-limited"
+        "cache file must not be written when the suite aborts on rate limit"
     );
 }
 

@@ -7,11 +7,13 @@ src/lib.rs          public types and re-exports
   cache             probes.json (30-day TTL, not the CLI envelope)
   endpoint          provider URL and host-family hints
   types             CapabilityProfile, levels, host-policy fields
-  error             Auth / NotFound abort; Transient stays session-local
+  error             Auth / NotFound / rate limit abort; Transient stays session-local
                     a window rejection keeps the last ladder rung
+                    a rate-limit string is not a larger window
                     a safety stop is Transient and is not cached
                     a malformed tool call is a completed Weak
   runtime           ProbeClient, ProbeRunner, graders
+                    streaming probe wall clock 180 seconds; named Ollama model shows only that id
   adapters/openai   OpenAI-compat, Anthropic, Ollama, xAI
 src/bin/canact.rs   CLI, export, and `canact mcp` (feature `cli`)
   export            Aider / Cline overlays

@@ -62,7 +62,8 @@ login, the cache, or the network.
 probe error does not count. An unknown value exits 1. Without
 `--fail-on`, exit 2 is only when native and XML tool calling both
 completed below Medium. A run whose tool probes did not finish
-exits 0, is not cached, and says so on stderr.
+exits 0, is not cached, and says so on stderr. A live HTTP 429
+aborts with exit 1, prints no card, and is not cached.
 
 | Provider label | Default URL when `--base-url` is omitted | What is tried, first match wins | Stored login |
 | --- | --- | --- | --- |

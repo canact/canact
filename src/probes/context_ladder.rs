@@ -4,9 +4,10 @@
 //! Each rung reports a recall fraction; `context_faithfulness` is derived.
 //! Catalog `advertised_context_tokens` may cap the max rung; it is never
 //! stored as the measured value without a passing live rung.
-//! A mid-climb timeout or rate limit keeps the last passing rung and
-//! must not be cached. A context-window error keeps that rung and may
-//! be cached.
+//! A mid-climb timeout keeps the last passing rung and must not be
+//! cached. The ladder value still carries that floor on a rate limit,
+//! and the suite does not return it on a rate limit. A context-window
+//! error keeps that rung and may be cached.
 
 use crate::ProbeError;
 use crate::client::{
@@ -52,8 +53,9 @@ archives daily summaries for later model calibration.";
 ///
 /// A recall miss is `error: Ok(())` with `tokens` set to the last pass.
 /// Auth stays in `error` so the suite can abort. A context-window
-/// error keeps `tokens` and may be cached. Timeout, connect, and
-/// rate-limit errors keep `tokens` and must not be cached.
+/// error keeps `tokens` and may be cached. Timeout and connect errors
+/// keep `tokens` and must not be cached. The ladder value still carries
+/// the floor on a rate limit, and the suite does not return it.
 #[derive(Debug)]
 pub struct ContextLadder {
     /// Highest rung that recalled all markers.
@@ -88,7 +90,8 @@ pub fn planned_context_rungs(skip_expensive: bool, advertised: Option<u32>) -> V
 ///
 /// Advertised tokens skip rungs strictly larger than the prior, except
 /// the 4k rung is always attempted. A failed 4k rung is `None` even when
-/// advertised is 128k. Transient/RateLimit after a pass keeps that pass.
+/// advertised is 128k. The ladder value still carries the floor after a
+/// rate limit. The suite does not return it on a rate limit.
 #[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_effective_context_tokens<C: ProbeClient>(
     llm: &C,
