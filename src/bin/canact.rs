@@ -300,7 +300,7 @@ async fn run_proxy(args: ProxyArgs) -> Result<(), u8> {
             return Err(1);
         }
     };
-    let probed = probe_wiremux_profile(&profile).await?;
+    let probed = probe_wiremux_profile(&args.profile, &profile).await?;
     eprint!("{}", format_proxy_card(&probed));
     let _ = io::stderr().flush();
     if !proxy_tools_ok(&probed) {
@@ -326,6 +326,7 @@ async fn run_proxy(args: ProxyArgs) -> Result<(), u8> {
 }
 
 async fn probe_wiremux_profile(
+    profile_name: &str,
     profile: &wiremux::ResolvedProfile,
 ) -> Result<CapabilityProfile, u8> {
     let models = match OpenAiCompatClient::list_resolved_models(profile).await {
@@ -338,7 +339,7 @@ async fn probe_wiremux_profile(
     let listed = match models.as_slice() {
         [one] => one.clone(),
         many => {
-            eprintln!("{}", proxy_model_list_error(many.len()));
+            eprintln!("{}", proxy_model_list_error(profile_name, many.len()));
             return Err(1);
         }
     };
@@ -414,9 +415,9 @@ fn cell_word(cell: PlumbingCell) -> &'static str {
     }
 }
 
-fn proxy_model_list_error(count: usize) -> String {
+fn proxy_model_list_error(profile: &str, count: usize) -> String {
     format!(
-        "error: the profile endpoint listed {count} models. This command does not choose one, so it will not listen."
+        "error: profile {profile} listed {count} models. This command does not choose one, so it will not listen."
     )
 }
 
@@ -2189,11 +2190,21 @@ mod tests {
 
     #[test]
     fn proxy_model_list_error_does_not_name_a_model_flag() {
+        let profile = "canact-proxy-mock";
         for count in [0, 2] {
-            let text = super::proxy_model_list_error(count);
-            assert!(text.contains(&format!("listed {count} models")), "{text}");
-            assert!(text.contains("will not listen"), "{text}");
+            let text = super::proxy_model_list_error(profile, count);
+            assert_eq!(
+                text,
+                format!(
+                    "error: profile {profile} listed {count} models. This command does not choose one, so it will not listen."
+                ),
+                "{text}"
+            );
+            assert!(text.contains(profile), "{text}");
             assert!(!text.contains("--model"), "{text}");
+            assert!(!text.contains("base_url"), "{text}");
+            assert!(!text.contains("://"), "{text}");
+            assert!(!text.contains('?'), "{text}");
         }
     }
 
