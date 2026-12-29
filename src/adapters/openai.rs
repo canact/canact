@@ -2572,7 +2572,7 @@ X-Profile-Token = "canact-proxy-sentinel-526"
     /// `xai.` prefix. Keep ids, Responses `gpt-5.4` with no effort,
     /// and Chat `grok-4.7` still send it.
     #[test]
-    fn suite_temperature_follows_wiremux_0_12_8() {
+    fn suite_temperature_follows_wiremux_0_12_9() {
         let drop_line = "drop sampling.temperature: model rejects temperature";
         let messages = profile_for("messages");
         let omit = [
@@ -2726,7 +2726,7 @@ X-Profile-Token = "canact-proxy-sentinel-526"
 
     /// An empty tool description is omitted. A set description stays.
     #[test]
-    fn empty_tool_description_is_omitted_on_wiremux_0_12_8() {
+    fn empty_tool_description_is_omitted_on_wiremux_0_12_9() {
         let wires = [
             Wire::ChatCompletions,
             Wire::Messages,
@@ -2766,6 +2766,53 @@ X-Profile-Token = "canact-proxy-sentinel-526"
                 }
             }
         }
+    }
+
+    /// A Chat or Responses body whose only failure is an empty error
+    /// object is a vendor error, including beside `id` and `created`.
+    /// Assistant text still decodes.
+    #[test]
+    fn empty_error_object_is_vendor_error_on_wiremux_0_12_9() {
+        use wiremux::{RawSse, decode_response, decode_stream_events};
+
+        let chat = profile_for("chat-completions");
+        for body in [
+            br#"{"error":{}}"#.as_slice(),
+            br#"{"id":"chatcmpl-1","created":1,"error":{}}"#,
+            br#"{"error":{"type":"error"}}"#,
+        ] {
+            let err = decode_response(Wire::ChatCompletions, body, &chat).expect_err("chat");
+            assert!(
+                err.to_string().contains("vendor error"),
+                "{err} body {}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        let frame = RawSse {
+            event: None,
+            data: r#"{"id":"chatcmpl-1","created":1,"error":{}}"#.into(),
+        };
+        let err = decode_stream_events(Wire::ChatCompletions, &frame, &chat).expect_err("stream");
+        assert!(err.to_string().contains("vendor error"), "{err}");
+
+        let kept = decode_response(
+            Wire::ChatCompletions,
+            br#"{"id":"chatcmpl-1","created":1,"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"error":{}}"#,
+            &chat,
+        )
+        .expect("assistant text wins");
+        assert!(
+            kept.iter().any(|event| matches!(
+                event,
+                IrStreamEvent::TextDelta { text } if text == "hi"
+            )),
+            "{kept:?}"
+        );
+
+        let responses = profile_for("responses");
+        let err = decode_response(Wire::Responses, br#"{"error":{}}"#, &responses)
+            .expect_err("responses");
+        assert!(err.to_string().contains("vendor error"), "{err}");
     }
 
     fn tool_description(wire: Wire, body: &Value) -> Option<&Value> {
