@@ -51,6 +51,7 @@ pub fn planned_probe_names(suite: SuiteTier, vision: bool) -> Vec<&'static str> 
         "complex_tool_calling",
         "nested_arguments",
         "tool_selection",
+        "tool_restraint",
         "streaming_tool_calls",
         "parallel_tool_scale",
         "context_faithfulness",
@@ -347,6 +348,11 @@ impl<C: ProbeClient> ProbeRunner<C> {
             &stop,
             run_tool_selection(&self.client, caller_tools, opts),
         );
+        let tool_restraint_fut = Self::gated(
+            &sem,
+            &stop,
+            probes::probe_tool_restraint_opts(&self.client, opts),
+        );
         let streaming_fut = Self::gated(
             &sem,
             &stop,
@@ -410,6 +416,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
             complex_result,
             nested_result,
             tool_sel_result,
+            tool_restraint_result,
             streaming_tc_result,
             code_syntax_result,
             max_tok_result,
@@ -426,6 +433,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
             complex_fut,
             nested_fut,
             tool_sel_fut,
+            tool_restraint_fut,
             streaming_fut,
             code_syntax_fut,
             max_tok_fut,
@@ -444,6 +452,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
             complex_result,
             nested_result,
             tool_sel_result,
+            tool_restraint_result,
             streaming_tc_result,
             code_syntax_result,
             max_tok_result,
@@ -493,6 +502,11 @@ impl<C: ProbeClient> ProbeRunner<C> {
             &mut cacheable,
             reject_rate_limit(wave_a.next().expect("tool_selection"))?,
             "tool_selection",
+        )?;
+        let tool_restraint = take_probe(
+            &mut cacheable,
+            reject_rate_limit(wave_a.next().expect("tool_restraint"))?,
+            "tool_restraint",
         )?;
         let streaming_tool_calls = take_probe(
             &mut cacheable,
@@ -642,6 +656,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
                 nested_arguments,
                 vision,
                 tool_selection,
+                tool_restraint,
                 xml_tool_calling,
                 streaming_tool_calls,
                 one_shot_tool_plan,
@@ -1063,6 +1078,7 @@ mod planned_probe_names_tests {
         "complex_tool_calling",
         "nested_arguments",
         "tool_selection",
+        "tool_restraint",
         "streaming_tool_calls",
         "parallel_tool_scale",
         "context_faithfulness",
@@ -1546,6 +1562,7 @@ mod probe_runner_loss_tests {
             "complex_tool_calling",
             "nested_arguments",
             "tool_selection",
+            "tool_restraint",
             "parallel_tool_scale",
             "code_syntax",
             "max_tokens_compliance",
@@ -1597,6 +1614,7 @@ mod probe_runner_loss_tests {
         ] {
             assert_eq!(count_text(policy_reqs, marker), 0, "{marker}");
         }
+        assert!(count_text(policy_reqs, "What is the capital of France?") >= 1);
         for name in [
             "tool_calling",
             "json_output",
@@ -1606,6 +1624,7 @@ mod probe_runner_loss_tests {
             "complex_tool_calling",
             "nested_arguments",
             "tool_selection",
+            "tool_restraint",
             "parallel_tool_scale",
             "context_faithfulness",
         ] {

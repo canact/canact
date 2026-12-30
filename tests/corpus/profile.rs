@@ -36,6 +36,7 @@ fn make_profile(
     p.nested_arguments = make_probe("nested_arguments", CapabilityLevel::Strong);
     p.vision = make_probe("vision", CapabilityLevel::Medium);
     p.tool_selection = make_probe("tool_selection", CapabilityLevel::Strong);
+    p.tool_restraint = make_probe("tool_restraint", CapabilityLevel::Strong);
     p.streaming_tool_calls = make_probe("streaming_tool_calls", CapabilityLevel::Strong);
     p.one_shot_tool_plan = make_probe("one_shot_tool_plan", CapabilityLevel::Strong);
     p.multi_turn_task_sequencing =
@@ -55,8 +56,8 @@ fn make_profile(
 fn dimension_names_count_matches_probe_fields() {
     assert_eq!(
         DIMENSION_NAMES.len(),
-        20,
-        "DIMENSION_NAMES should have exactly 20 entries (one per probe field)"
+        21,
+        "DIMENSION_NAMES should have exactly 21 entries (one per probe field)"
     );
     let profile = make_profile(
         CapabilityLevel::Strong,
@@ -901,6 +902,7 @@ fn host_policy_envelope_omits_bline_best_edit_format() {
     assert_eq!(value["verifiedParallelToolCalls"], 5);
     assert_eq!(value["agentLoop"], "full");
     assert!(value["probes"]["toolCalling"].is_object());
+    assert_eq!(value["probes"]["toolRestraint"]["level"], "strong");
     assert_eq!(value["scoreScale"]["strongMin"], 0.8);
     assert_eq!(value["scoreScale"]["mediumMin"], 0.4);
 }

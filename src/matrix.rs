@@ -249,6 +249,7 @@ mod tests {
         p.nested_arguments = probe("nested_arguments", CapabilityLevel::Strong);
         p.vision = probe("vision", CapabilityLevel::Weak);
         p.tool_selection = probe("tool_selection", CapabilityLevel::Medium);
+        p.tool_restraint = probe("tool_restraint", CapabilityLevel::Strong);
         p.streaming_tool_calls = probe("streaming_tool_calls", CapabilityLevel::Strong);
         p.one_shot_tool_plan = probe("one_shot_tool_plan", CapabilityLevel::Strong);
         p.multi_turn_task_sequencing = probe("multi_turn_task_sequencing", CapabilityLevel::Strong);

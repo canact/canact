@@ -6,7 +6,9 @@
 //! policy/full/all plus vision suite knobs, and the advertised context cap.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -250,7 +252,9 @@ pub const CACHE_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 ///      fraction; standalone probe retired (#178).
 ///      unified_diff grader 2: no echoable format card in the
 ///      prompt (#181).
-pub const PROBE_SUITE_VERSION: u32 = 97;
+/// v98: tool_restraint policy probe: tools offered, a question that
+///      does not need one; any tool call is Weak (#535).
+pub const PROBE_SUITE_VERSION: u32 = 98;
 
 /// Default per-dimension grader epoch. Bump one arm in
 /// [`current_grader_version`], not this suite constant.
@@ -333,6 +337,36 @@ fn cache_parent_is_file(path: &Path) -> ProbeError {
     .into()
 }
 
+fn cache_lock_path(path: &Path) -> PathBuf {
+    let mut raw = path.as_os_str().to_os_string();
+    raw.push(".lock");
+    PathBuf::from(raw)
+}
+
+/// Sidecar lock so dest keeps its name while writers serialize.
+struct CacheLock {
+    _file: File,
+}
+
+impl CacheLock {
+    fn acquire(path: &Path) -> Result<Option<Self>, ProbeError> {
+        let lock_path = cache_lock_path(path);
+        let file = match OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        file.lock()?;
+        Ok(Some(Self { _file: file }))
+    }
+}
+
 /// File-based probe cache keyed by model|provider|effort|suite|cost|vision|ctx.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ProbeCache {
@@ -371,14 +405,17 @@ impl ProbeCache {
     ///
     /// Applies migrations to fix stale probe scores from older versions.
     pub fn load(path: &Path) -> Result<Self, ProbeError> {
-        if !path.exists() {
-            if let Some(blocker) = blocking_cache_parent(path) {
-                return Err(cache_parent_is_file(blocker));
-            }
-            return Ok(Self::default());
-        }
         if path.is_dir() {
             return Err(cache_path_is_directory(path));
+        }
+        if !path.exists()
+            && let Some(blocker) = blocking_cache_parent(path)
+        {
+            return Err(cache_parent_is_file(blocker));
+        }
+        let _lock = CacheLock::acquire(path)?;
+        if !path.exists() {
+            return Ok(Self::default());
         }
         let len = std::fs::metadata(path)?.len();
         if len > 8 * 1024 * 1024 {
@@ -395,7 +432,7 @@ impl ProbeCache {
         if migrated {
             // Keep the migrated rows in memory even when rewrite fails.
             // The next process retries migrate against the stale file.
-            if let Err(err) = cache.save(path) {
+            if let Err(err) = cache.save_unlocked(path) {
                 eprintln!(
                     "warning: failed to persist migrated probe cache ({}): {err}",
                     path.display()
@@ -424,6 +461,16 @@ impl ProbeCache {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let _lock = CacheLock::acquire(path)?.ok_or_else(|| {
+            ProbeError::Internal(format!(
+                "probe cache lock parent is missing: {}",
+                path.display()
+            ))
+        })?;
+        self.save_unlocked(path)
+    }
+
+    fn save_unlocked(&self, path: &Path) -> Result<(), ProbeError> {
         let mut profiles = self.profiles.clone();
         if path.exists() {
             match Self::read_disk(path) {
@@ -450,7 +497,8 @@ impl ProbeCache {
         let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
         std::fs::write(&tmp, contents)?;
         // Windows rename cannot replace an existing file. Move the dest
-        // aside so a failed rename can restore it.
+        // aside so a failed rename can restore it. Load holds this lock,
+        // so dest-aside is not an empty cache.
         #[cfg(windows)]
         {
             let bak = path.with_extension("bak");
@@ -1658,6 +1706,8 @@ fn key_knobs_match_suite(
 /// on a `greet.rs` line. Epoch 4 scores the rename only inside the
 /// `greet.rs` file section. Epoch 3 uses the same comment strip as
 /// search_replace. A cached score from an older epoch is probed again.
+/// `tool_restraint` 1 is Strong when the reply has no tool call and
+/// Weak when tools were offered and the model called one.
 pub fn current_grader_version(name: &str) -> u32 {
     match name {
         "max_tokens_compliance" => 2,
@@ -1757,6 +1807,8 @@ pub fn current_grader_version(name: &str) -> u32 {
         // 2: an edits array with no valid edit is Weak. Epoch 1 scored
         // that array Medium, which turned nested tool args on.
         "nested_arguments" => 2,
+        // 1: text-only is Strong. Any tool call is Weak.
+        "tool_restraint" => 1,
         _ => DEFAULT_GRADER_VERSION,
     }
 }
@@ -2940,7 +2992,7 @@ mod caller_tool_cache_tests {
             strip_tools_suffix("m|ollama|unset|v97|policy|novision|ctx4096"),
             "m|ollama|unset|v97|policy|novision|ctx4096"
         );
-        assert_eq!(PROBE_SUITE_VERSION, 97);
+        assert_eq!(PROBE_SUITE_VERSION, 98);
 
         let mut cache = ProbeCache::default();
         cache
