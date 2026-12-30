@@ -2057,6 +2057,27 @@ X-Profile-Token = "canact-proxy-sentinel-526"
     }
 
     #[tokio::test]
+    async fn list_models_keeps_vllm_and_llamacpp_context() {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "data": [
+                {"id": "Qwen/Qwen3-0.6B", "max_model_len": 8192},
+                {"id": "llama", "n_ctx_train": 131072}
+            ]
+        }))
+        .expect("json");
+        let base = spawn_http(200, "OK", body);
+        let models = list_models(&base, Some(SECRET)).await.expect("200");
+        assert_eq!(
+            advertised_context_for_model(&models, "Qwen/Qwen3-0.6B"),
+            Some(8192)
+        );
+        assert_eq!(
+            advertised_context_for_model(&models, "llama"),
+            Some(131_072)
+        );
+    }
+
+    #[tokio::test]
     async fn lookup_host_catalog_skips_show_off_11434() {
         let body = serde_json::to_vec(&serde_json::json!({
             "data": [{ "id": "llama3.2:3b" }]
@@ -2572,7 +2593,7 @@ X-Profile-Token = "canact-proxy-sentinel-526"
     /// `xai.` prefix. Keep ids, Responses `gpt-5.4` with no effort,
     /// and Chat `grok-4.7` still send it.
     #[test]
-    fn suite_temperature_follows_wiremux_0_12_9() {
+    fn suite_temperature_follows_wiremux_0_12_10() {
         let drop_line = "drop sampling.temperature: model rejects temperature";
         let messages = profile_for("messages");
         let omit = [
@@ -2726,7 +2747,7 @@ X-Profile-Token = "canact-proxy-sentinel-526"
 
     /// An empty tool description is omitted. A set description stays.
     #[test]
-    fn empty_tool_description_is_omitted_on_wiremux_0_12_9() {
+    fn empty_tool_description_is_omitted_on_wiremux_0_12_10() {
         let wires = [
             Wire::ChatCompletions,
             Wire::Messages,
@@ -2772,7 +2793,7 @@ X-Profile-Token = "canact-proxy-sentinel-526"
     /// object is a vendor error, including beside `id` and `created`.
     /// Assistant text still decodes.
     #[test]
-    fn empty_error_object_is_vendor_error_on_wiremux_0_12_9() {
+    fn empty_error_object_is_vendor_error_on_wiremux_0_12_10() {
         use wiremux::{RawSse, decode_response, decode_stream_events};
 
         let chat = profile_for("chat-completions");
