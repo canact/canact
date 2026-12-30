@@ -64,6 +64,11 @@ also always includes these:
 | `probes` | Policy dimensions. `multiTurnTaskSequencing` is present on policy with status `skipped`. |
 | `diagnostics` | Empty on policy and full. Populated on `--suite=all`. |
 
+Each object under `probes` and `diagnostics` has `level`, `score`,
+`maxScore`, `details`, and `status`. `encodeLoss` is present only
+when that probe's list is not empty, in the order the probe recorded
+the lines. The human table does not print them.
+
 `maxOutputTokens` is inserted only when it was measured. It is
 omitted otherwise. `constraintPlacement` is inserted only on
 `--suite=all`, and only when a placement was measured. Both fields

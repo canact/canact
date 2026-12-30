@@ -35,6 +35,7 @@ pub struct ProbeResult {
     pub details: String,
     /// Mapper diagnostics for this probe call. Empty when the host sent none.
     /// Not a score. `classify`, `details`, and `measured_level` ignore it.
+    /// The host-policy JSON card copies a non-empty list to `encodeLoss`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub encode_loss: Vec<String>,
 }
@@ -887,13 +888,22 @@ fn probe_envelope_status(probe: &ProbeResult) -> &'static str {
 }
 
 fn probe_envelope_json(probe: &ProbeResult) -> serde_json::Value {
-    serde_json::json!({
+    let mut value = serde_json::json!({
         "level": probe.level,
         "score": probe.score,
         "maxScore": probe.max_score,
         "details": probe.details,
         "status": probe_envelope_status(probe),
-    })
+    });
+    if !probe.encode_loss.is_empty()
+        && let Some(obj) = value.as_object_mut()
+    {
+        obj.insert(
+            "encodeLoss".to_owned(),
+            serde_json::json!(probe.encode_loss),
+        );
+    }
+    value
 }
 
 /// Classify a normalized score (`0.0..=1.0`) into a capability level.
@@ -1205,6 +1215,58 @@ mod recommended_context_tests {
         ));
         assert!(all.get("constraintPlacement").is_none(), "{all}");
         assert_eq!(p.constraint_placement(), None);
+    }
+
+    #[test]
+    fn envelope_includes_encode_loss_without_changing_score() {
+        let line = "drop sampling.temperature: model rejects temperature";
+        let quiet = profile();
+        let mut with_loss = profile();
+        let measured = quiet.tool_calling.measured_level();
+        with_loss.tool_calling.encode_loss = vec![line.to_string()];
+
+        assert_eq!(with_loss.tool_calling.measured_level(), measured);
+        assert_eq!(with_loss.tool_calling.score, quiet.tool_calling.score);
+        assert_eq!(
+            with_loss.tool_calling.max_score,
+            quiet.tool_calling.max_score
+        );
+        assert_eq!(with_loss.tool_calling.level, quiet.tool_calling.level);
+        assert_eq!(with_loss.tool_calling.details, quiet.tool_calling.details);
+
+        let quiet_env = quiet.host_policy_envelope();
+        let value = with_loss.host_policy_envelope();
+        let card = &value["probes"]["toolCalling"];
+        let before = &quiet_env["probes"]["toolCalling"];
+        assert_eq!(card["encodeLoss"], serde_json::json!([line]));
+        assert_eq!(card["level"], before["level"]);
+        assert_eq!(card["score"], before["score"]);
+        assert_eq!(card["maxScore"], before["maxScore"]);
+        assert_eq!(card["details"], before["details"]);
+        assert_eq!(card["status"], before["status"]);
+        assert!(before.get("encodeLoss").is_none(), "{before}");
+
+        let empty = &value["probes"]["jsonOutput"];
+        assert!(empty.get("encodeLoss").is_none(), "{empty}");
+        assert_eq!(empty["score"], quiet_env["probes"]["jsonOutput"]["score"]);
+        assert_eq!(
+            empty["maxScore"],
+            quiet_env["probes"]["jsonOutput"]["maxScore"]
+        );
+        assert_eq!(empty["level"], quiet_env["probes"]["jsonOutput"]["level"]);
+        assert_eq!(
+            empty["details"],
+            quiet_env["probes"]["jsonOutput"]["details"]
+        );
+        assert_eq!(empty["status"], quiet_env["probes"]["jsonOutput"]["status"]);
+
+        assert!(!with_loss.format_human_table(false).contains(line));
+        assert!(!with_loss.format_human_table(true).contains(line));
+        assert!(
+            !with_loss
+                .format_human_table_with(true, Some(4096))
+                .contains(line)
+        );
     }
 }
 

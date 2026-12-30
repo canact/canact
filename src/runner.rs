@@ -1569,7 +1569,7 @@ mod probe_runner_loss_tests {
         assert!(!profile.format_human_table(false).contains(CHAT_LINE));
         assert!(!profile.format_human_table(true).contains(CHAT_LINE));
         assert!(
-            !profile
+            profile
                 .host_policy_envelope()
                 .to_string()
                 .contains(CHAT_LINE)
@@ -1665,7 +1665,7 @@ mod probe_runner_loss_tests {
         assert!(!profile.format_human_table(false).contains(STREAM_LINE));
         assert!(!profile.format_human_table(true).contains(STREAM_LINE));
         assert!(
-            !profile
+            profile
                 .host_policy_envelope()
                 .to_string()
                 .contains(STREAM_LINE)
