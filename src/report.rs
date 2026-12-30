@@ -45,11 +45,7 @@ impl CapabilityProfile {
                         "{:<28}{:?}  {:.1} / {:.1}",
                         format!("{}:", display_name(dim)),
                         probe.completed_level(),
-                        if probe.is_synthesized_error() {
-                            0.0
-                        } else {
-                            probe.score
-                        },
+                        probe.score,
                         probe.max_score
                     );
                 }
@@ -419,6 +415,28 @@ mod tests {
         assert!(edit.contains("WholeFile"), "{edit}");
         let tools = line_with_prefix(&table, "Max tools:");
         assert!(tools.ends_with("10"), "{tools}");
+    }
+
+    #[test]
+    fn format_human_table_prints_probe_failed_not_zero_score() {
+        let mut profile = CapabilityProfile::unprobed("m", "p");
+        profile.instruction_following = unfinished("instruction_following");
+        profile.json_output = completed("json_output");
+        let table = profile.format_human_table(false);
+        let failed = line_with_prefix(&table, "Instruction Following:");
+        assert!(
+            failed.contains("probe failed"),
+            "a synthesized-error row must print probe failed: {failed}"
+        );
+        assert!(
+            !failed.contains("0.0 /"),
+            "a synthesized-error row must not print 0.0 as the status: {failed}"
+        );
+        let scored = line_with_prefix(&table, "Json Output:");
+        assert!(
+            scored.contains("1.0 / 1.0"),
+            "a completed probe must still print its score: {scored}"
+        );
     }
 
     #[test]

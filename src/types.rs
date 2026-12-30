@@ -1272,6 +1272,78 @@ mod recommended_context_tests {
             assert!(!with_prior.contains(line), "{with_prior}");
         }
     }
+
+    #[test]
+    fn envelope_includes_encode_loss_on_all_suite_diagnostics() {
+        let lines = [
+            "drop sampling.temperature: model rejects temperature",
+            "degrade sampling.max_tokens: messages requires max_tokens",
+        ];
+        let quiet = profile();
+        let mut with_loss = profile();
+        with_loss.token_efficiency.encode_loss =
+            lines.iter().map(|line| line.to_string()).collect();
+        with_loss.tool_calling.encode_loss = vec!["dropped-policy-field".to_string()];
+
+        assert_eq!(
+            with_loss.token_efficiency.score,
+            quiet.token_efficiency.score
+        );
+        assert_eq!(
+            with_loss.token_efficiency.max_score,
+            quiet.token_efficiency.max_score
+        );
+        assert_eq!(
+            with_loss.token_efficiency.level,
+            quiet.token_efficiency.level
+        );
+        assert_eq!(
+            with_loss.token_efficiency.details,
+            quiet.token_efficiency.details
+        );
+        assert_eq!(with_loss.tool_calling.score, quiet.tool_calling.score);
+        assert_eq!(with_loss.tool_calling.level, quiet.tool_calling.level);
+        assert_eq!(with_loss.tool_calling.details, quiet.tool_calling.details);
+
+        let meta = HostPolicyMeta::for_suite(true, false, SuiteTier::All, None);
+        let quiet_env = quiet.host_policy_envelope_with(meta);
+        let value = with_loss.host_policy_envelope_with(meta);
+        let card = &value["diagnostics"]["tokenEfficiency"];
+        let before = &quiet_env["diagnostics"]["tokenEfficiency"];
+        assert_eq!(card["encodeLoss"], serde_json::json!(lines));
+        assert_eq!(card["level"], before["level"]);
+        assert_eq!(card["score"], before["score"]);
+        assert_eq!(card["maxScore"], before["maxScore"]);
+        assert_eq!(card["details"], before["details"]);
+        assert_eq!(card["status"], before["status"]);
+        assert!(before.get("encodeLoss").is_none(), "{before}");
+
+        let empty = &value["diagnostics"]["codeSyntax"];
+        assert!(empty.get("encodeLoss").is_none(), "{empty}");
+        assert_eq!(
+            empty["score"],
+            quiet_env["diagnostics"]["codeSyntax"]["score"]
+        );
+        assert_eq!(
+            empty["level"],
+            quiet_env["diagnostics"]["codeSyntax"]["level"]
+        );
+        assert_eq!(
+            empty["details"],
+            quiet_env["diagnostics"]["codeSyntax"]["details"]
+        );
+
+        assert_eq!(
+            value["probes"]["toolCalling"]["encodeLoss"],
+            serde_json::json!(["dropped-policy-field"])
+        );
+        assert!(
+            quiet_env["probes"]["toolCalling"]
+                .get("encodeLoss")
+                .is_none(),
+            "{quiet_env}"
+        );
+    }
 }
 
 #[cfg(test)]

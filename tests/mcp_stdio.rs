@@ -92,7 +92,10 @@ fn mcp_probe_model_returns_host_policy_from_cache() {
     let dir = tempfile::tempdir().expect("temp");
     let cache_path = dir.path().join("probes.json");
     let mut cache = ProbeCache::default();
-    cache.put(sample()).expect("cache id");
+    let mut profile = sample();
+    let lines = vec!["dropped-mcp-field".to_string()];
+    profile.tool_calling.encode_loss = lines.clone();
+    cache.put(profile).expect("cache id");
     cache.save(&cache_path).expect("save");
 
     let mut child = canact_cmd()
@@ -169,6 +172,15 @@ fn mcp_probe_model_returns_host_policy_from_cache() {
     );
     assert_eq!(envelope["recommendedContextTokens"], 8192, "{envelope}");
     assert_eq!(envelope["fromCache"], true, "{envelope}");
+    assert_eq!(
+        envelope["probes"]["toolCalling"]["encodeLoss"],
+        json!(lines),
+        "{envelope}"
+    );
+    assert!(
+        envelope["probes"]["jsonOutput"].get("encodeLoss").is_none(),
+        "{envelope}"
+    );
     assert!(
         envelope.get("ttft").is_none(),
         "must not emit Jwrede TTFT fields: {envelope}"
@@ -259,6 +271,12 @@ fn mcp_cached_weak_tools_is_not_error() {
     let envelope: Value = serde_json::from_str(text).expect("envelope");
     assert_eq!(envelope["canUseTools"], false, "{envelope}");
     assert_eq!(envelope["model"], "qwen2.5-coder", "{envelope}");
+    assert!(
+        envelope["probes"]["toolCalling"]
+            .get("encodeLoss")
+            .is_none(),
+        "{envelope}"
+    );
 
     drop(stdin);
     let _ = child.wait_timeout();

@@ -684,6 +684,58 @@ fn probe_json_cache_hit_includes_flags() {
 }
 
 #[test]
+fn probe_json_cache_hit_includes_encode_loss() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cache_path = dir.path().join("probes.json");
+    let mut cache = ProbeCache::default();
+    let mut profile = cached_profile(CapabilityLevel::Strong, CapabilityLevel::Strong);
+    let lines = vec!["dropped-cli-field".to_string()];
+    profile.tool_calling.encode_loss = lines.clone();
+    cache
+        .put_with_knobs(profile, true, false, None)
+        .expect("cache id");
+    cache.save(&cache_path).expect("save cache");
+    let out = canact()
+        .args([
+            "probe",
+            "--json",
+            "--cheap",
+            "--model",
+            "weak-tools",
+            "--provider",
+            "test",
+            "--cache",
+            cache_path.to_str().expect("utf8"),
+        ])
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("OPENROUTER_API_KEY")
+        .env_remove("XAI_API_KEY")
+        .output()
+        .expect("spawn canact probe --json");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(value["fromCache"], true, "{value}");
+    assert_eq!(
+        value["probes"]["toolCalling"]["encodeLoss"],
+        serde_json::json!(lines),
+        "{value}"
+    );
+    assert!(
+        value["probes"]["jsonOutput"].get("encodeLoss").is_none(),
+        "{value}"
+    );
+
+    let empty = probe_json_from_cache(&["--cheap"], true, None);
+    assert_eq!(empty["fromCache"], true, "{empty}");
+    assert!(
+        empty["probes"]["toolCalling"].get("encodeLoss").is_none(),
+        "{empty}"
+    );
+}
+
+#[test]
 fn probe_json_all_suite_emits_constraint_placement() {
     let dir = tempfile::tempdir().expect("temp dir");
     let cache_path = dir.path().join("probes.json");
