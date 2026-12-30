@@ -1219,11 +1219,14 @@ mod recommended_context_tests {
 
     #[test]
     fn envelope_includes_encode_loss_without_changing_score() {
-        let line = "drop sampling.temperature: model rejects temperature";
+        let lines = [
+            "drop sampling.temperature: model rejects temperature",
+            "degrade sampling.max_tokens: messages requires max_tokens",
+        ];
         let quiet = profile();
         let mut with_loss = profile();
         let measured = quiet.tool_calling.measured_level();
-        with_loss.tool_calling.encode_loss = vec![line.to_string()];
+        with_loss.tool_calling.encode_loss = lines.iter().map(|line| line.to_string()).collect();
 
         assert_eq!(with_loss.tool_calling.measured_level(), measured);
         assert_eq!(with_loss.tool_calling.score, quiet.tool_calling.score);
@@ -1238,7 +1241,7 @@ mod recommended_context_tests {
         let value = with_loss.host_policy_envelope();
         let card = &value["probes"]["toolCalling"];
         let before = &quiet_env["probes"]["toolCalling"];
-        assert_eq!(card["encodeLoss"], serde_json::json!([line]));
+        assert_eq!(card["encodeLoss"], serde_json::json!(lines));
         assert_eq!(card["level"], before["level"]);
         assert_eq!(card["score"], before["score"]);
         assert_eq!(card["maxScore"], before["maxScore"]);
@@ -1260,13 +1263,14 @@ mod recommended_context_tests {
         );
         assert_eq!(empty["status"], quiet_env["probes"]["jsonOutput"]["status"]);
 
-        assert!(!with_loss.format_human_table(false).contains(line));
-        assert!(!with_loss.format_human_table(true).contains(line));
-        assert!(
-            !with_loss
-                .format_human_table_with(true, Some(4096))
-                .contains(line)
-        );
+        let table = with_loss.format_human_table(false);
+        let verbose = with_loss.format_human_table(true);
+        let with_prior = with_loss.format_human_table_with(true, Some(4096));
+        for line in lines {
+            assert!(!table.contains(line), "{table}");
+            assert!(!verbose.contains(line), "{verbose}");
+            assert!(!with_prior.contains(line), "{with_prior}");
+        }
     }
 }
 

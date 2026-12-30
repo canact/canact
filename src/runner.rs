@@ -1568,11 +1568,12 @@ mod probe_runner_loss_tests {
         assert_loss(&profile, "vision", &[]);
         assert!(!profile.format_human_table(false).contains(CHAT_LINE));
         assert!(!profile.format_human_table(true).contains(CHAT_LINE));
-        assert!(
-            profile
-                .host_policy_envelope()
-                .to_string()
-                .contains(CHAT_LINE)
+        let envelope = detailed.host_policy_envelope();
+        let lines = serde_json::json!(chat_lines());
+        assert_eq!(envelope["probes"]["toolCalling"]["encodeLoss"], lines);
+        assert_eq!(
+            envelope["diagnostics"]["tokenEfficiency"]["encodeLoss"],
+            lines
         );
 
         let empty = SuiteClient::new(true, Vec::new(), None, None);
