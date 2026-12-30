@@ -904,6 +904,79 @@ fn save_overwrites_existing_file_and_leaves_no_bak() {
 }
 
 #[test]
+fn save_keeps_distinct_keys_from_concurrent_writers() {
+    const ROLE: &str = "CANACT_CACHE_CONCURRENT_ROLE";
+    const PATH: &str = "CANACT_CACHE_CONCURRENT_FILE";
+    const GO: &str = "CANACT_CACHE_CONCURRENT_GO";
+
+    if let Ok(role) = std::env::var(ROLE) {
+        let path = std::env::var(PATH).expect("path");
+        let go = std::env::var(GO).expect("go");
+        let dest = std::path::Path::new(&path);
+        let ready = dest.with_file_name(format!("{role}.ready"));
+        std::fs::write(&ready, b"1").expect("ready");
+        let go = std::path::Path::new(&go);
+        let start = std::time::Instant::now();
+        while !go.exists() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "timed out waiting for go"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut cache = ProbeCache::default();
+        let mut profile = sample_profile();
+        profile.model_id = format!("model-{role}");
+        cache.put(profile).expect("put");
+        cache.save(dest).expect("save");
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("probes.json");
+    let go = dir.path().join("go");
+    ProbeCache::default().save(&path).expect("seed");
+
+    let exe = std::env::current_exe().expect("exe");
+    let filter = "cache::save_keeps_distinct_keys_from_concurrent_writers";
+    let mut kids = Vec::new();
+    for role in ["alpha", "beta"] {
+        let child = std::process::Command::new(&exe)
+            .args([filter, "--exact"])
+            .env(ROLE, role)
+            .env(PATH, &path)
+            .env(GO, &go)
+            .spawn()
+            .expect("spawn");
+        kids.push(child);
+    }
+    let ready_a = path.with_file_name("alpha.ready");
+    let ready_b = path.with_file_name("beta.ready");
+    let start = std::time::Instant::now();
+    while !ready_a.exists() || !ready_b.exists() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "timed out waiting for ready files"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::fs::write(&go, b"1").expect("go");
+    for mut child in kids {
+        let status = child.wait().expect("wait");
+        assert!(status.success(), "{status}");
+    }
+    let loaded = ProbeCache::load(&path).expect("load");
+    assert!(
+        loaded.find_profile("model-alpha", "p").is_some(),
+        "alpha key dropped"
+    );
+    assert!(
+        loaded.find_profile("model-beta", "p").is_some(),
+        "beta key dropped"
+    );
+}
+
+#[test]
 fn put_then_load_preserves_effective_context_tokens() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("probe-cache.json");

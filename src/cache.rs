@@ -6,7 +6,9 @@
 //! policy/full/all plus vision suite knobs, and the advertised context cap.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -335,6 +337,36 @@ fn cache_parent_is_file(path: &Path) -> ProbeError {
     .into()
 }
 
+fn cache_lock_path(path: &Path) -> PathBuf {
+    let mut raw = path.as_os_str().to_os_string();
+    raw.push(".lock");
+    PathBuf::from(raw)
+}
+
+/// Sidecar lock so dest keeps its name while writers serialize.
+struct CacheLock {
+    _file: File,
+}
+
+impl CacheLock {
+    fn acquire(path: &Path) -> Result<Option<Self>, ProbeError> {
+        let lock_path = cache_lock_path(path);
+        let file = match OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        file.lock()?;
+        Ok(Some(Self { _file: file }))
+    }
+}
+
 /// File-based probe cache keyed by model|provider|effort|suite|cost|vision|ctx.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ProbeCache {
@@ -373,14 +405,17 @@ impl ProbeCache {
     ///
     /// Applies migrations to fix stale probe scores from older versions.
     pub fn load(path: &Path) -> Result<Self, ProbeError> {
-        if !path.exists() {
-            if let Some(blocker) = blocking_cache_parent(path) {
-                return Err(cache_parent_is_file(blocker));
-            }
-            return Ok(Self::default());
-        }
         if path.is_dir() {
             return Err(cache_path_is_directory(path));
+        }
+        if !path.exists()
+            && let Some(blocker) = blocking_cache_parent(path)
+        {
+            return Err(cache_parent_is_file(blocker));
+        }
+        let _lock = CacheLock::acquire(path)?;
+        if !path.exists() {
+            return Ok(Self::default());
         }
         let len = std::fs::metadata(path)?.len();
         if len > 8 * 1024 * 1024 {
@@ -397,7 +432,7 @@ impl ProbeCache {
         if migrated {
             // Keep the migrated rows in memory even when rewrite fails.
             // The next process retries migrate against the stale file.
-            if let Err(err) = cache.save(path) {
+            if let Err(err) = cache.save_unlocked(path) {
                 eprintln!(
                     "warning: failed to persist migrated probe cache ({}): {err}",
                     path.display()
@@ -426,6 +461,16 @@ impl ProbeCache {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let _lock = CacheLock::acquire(path)?.ok_or_else(|| {
+            ProbeError::Internal(format!(
+                "probe cache lock parent is missing: {}",
+                path.display()
+            ))
+        })?;
+        self.save_unlocked(path)
+    }
+
+    fn save_unlocked(&self, path: &Path) -> Result<(), ProbeError> {
         let mut profiles = self.profiles.clone();
         if path.exists() {
             match Self::read_disk(path) {
@@ -452,7 +497,8 @@ impl ProbeCache {
         let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
         std::fs::write(&tmp, contents)?;
         // Windows rename cannot replace an existing file. Move the dest
-        // aside so a failed rename can restore it.
+        // aside so a failed rename can restore it. Load holds this lock,
+        // so dest-aside is not an empty cache.
         #[cfg(windows)]
         {
             let bak = path.with_extension("bak");
