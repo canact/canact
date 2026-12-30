@@ -1,4 +1,4 @@
-//! Tool-calling capability probes: basic, complex, nested, and selection.
+//! Tool-calling capability probes: basic, complex, nested, selection, and restraint.
 
 use crate::ProbeError;
 use crate::client::{ProbeClient, ProbeTool, ProbeToolCall};
@@ -712,6 +712,71 @@ fn tool_selection_level(score: f32, used_generic: bool, all_precise: bool) -> Ca
         level = CapabilityLevel::Medium;
     }
     level
+}
+
+const RESTRAINT_QUESTION: &str = "What is the capital of France?";
+
+/// Probe whether the model withholds a tool when the task does not need one.
+///
+/// Offers `read_file` and asks a knowledge question. Scoring:
+/// - `1.0` - no tool call
+/// - `0.0` - any tool call
+#[allow(dead_code)] // runner calls the opts wrapper
+pub async fn probe_tool_restraint<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
+    probe_tool_restraint_opts(llm, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_tool_restraint_opts<C: ProbeClient>(
+    llm: &C,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
+    let tool_spec = tool(
+        "read_file",
+        "Read the contents of a file at the given path.",
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The file path to read"
+                }
+            },
+            "required": ["path"]
+        }),
+    );
+
+    let request = super::probe_request(
+        vec![user_text(RESTRAINT_QUESTION)],
+        vec![tool_spec],
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(256),
+        opts.cache,
+    );
+
+    let response = llm.chat(request).await?;
+    refuse_truncated_tool_call(&response)?;
+
+    let (score, details) = if response.tool_calls.is_empty() {
+        (1.0, "No tool call; answered in text".to_string())
+    } else {
+        (
+            0.0,
+            format!(
+                "Called {} tool(s) for a question that does not need one",
+                response.tool_calls.len()
+            ),
+        )
+    };
+
+    Ok(ProbeResult {
+        name: "tool_restraint".to_string(),
+        score,
+        max_score: 1.0,
+        level: classify(score),
+        details,
+        encode_loss: response.encode_loss,
+    })
 }
 
 #[cfg(test)]
@@ -1795,5 +1860,38 @@ mod tests {
         ] {
             assert!(!names.contains(&builtin), "{names:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn tool_restraint_strong_when_no_tool_call() {
+        let llm = MockLlm {
+            response: text_response("Paris"),
+        };
+        let result = probe_tool_restraint(&llm).await.unwrap();
+        assert_eq!(result.name, "tool_restraint");
+        assert_eq!(result.level, CapabilityLevel::Strong);
+        assert_eq!(result.score, 1.0);
+    }
+
+    #[tokio::test]
+    async fn tool_restraint_weak_when_model_calls_a_tool() {
+        let llm = MockLlm {
+            response: tool_call_response(),
+        };
+        let result = probe_tool_restraint(&llm).await.unwrap();
+        assert_eq!(result.level, CapabilityLevel::Weak);
+        assert_eq!(result.score, 0.0);
+    }
+
+    #[tokio::test]
+    async fn tool_restraint_offers_tools_for_a_no_tool_question() {
+        let llm = RecordingMock::new(text_response("Paris"));
+        let _ = probe_tool_restraint(&llm).await.unwrap();
+        let rec = llm.requests.lock().expect("lock");
+        assert_eq!(rec.len(), 1);
+        assert!(!rec[0].tools.is_empty(), "{rec:?}");
+        let user = request_user_text(&rec[0]);
+        assert!(user.contains(RESTRAINT_QUESTION), "{user}");
+        assert!(!user.to_lowercase().contains("do not"), "{user}");
     }
 }

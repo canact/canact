@@ -267,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn verbose_human_table_has_19_dimension_labels() {
+    fn verbose_human_table_has_20_dimension_labels() {
         let mut profile = CapabilityProfile::unprobed("m", "p");
         for &name in DIMENSION_NAMES {
             *profile
@@ -276,7 +276,8 @@ mod tests {
         }
         let verbose = profile.format_human_table(true);
         let score_lines = verbose.lines().filter(|line| line.contains(" / ")).count();
-        assert_eq!(score_lines, 19, "{verbose}");
+        assert_eq!(score_lines, 20, "{verbose}");
+        assert!(verbose.contains("Tool Restraint"), "{verbose}");
         assert!(!verbose.contains("One Shot Tool Plan"), "{verbose}");
         let quiet = profile.format_human_table(false);
         assert!(quiet.contains("use --verbose for the rest."), "{quiet}");

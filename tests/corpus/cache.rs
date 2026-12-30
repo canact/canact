@@ -24,6 +24,7 @@ fn sample_profile() -> CapabilityProfile {
     p.nested_arguments = pr("nested_arguments");
     p.vision = pr("vision");
     p.tool_selection = pr("tool_selection");
+    p.tool_restraint = pr("tool_restraint");
     p.xml_tool_calling = pr("xml_tool_calling");
     p.streaming_tool_calls = pr("streaming_tool_calls");
     p.one_shot_tool_plan = pr("one_shot_tool_plan");
@@ -46,8 +47,8 @@ fn cache_key_includes_effort_and_suite() {
 }
 
 #[test]
-fn cache_key_format_is_model_provider_unset_v97() {
-    assert_eq!(PROBE_SUITE_VERSION, 97);
+fn cache_key_format_is_model_provider_unset_v98() {
+    assert_eq!(PROBE_SUITE_VERSION, 98);
     assert_eq!(CACHE_TTL_SECS, 30 * 24 * 60 * 60);
     let k = ProbeCache::cache_key(
         "model",
@@ -55,7 +56,7 @@ fn cache_key_format_is_model_provider_unset_v97() {
         DEFAULT_PROBE_EFFORT,
         PROBE_SUITE_VERSION,
     );
-    assert_eq!(k, "model|provider|unset|v97|full|novision|ctxnone");
+    assert_eq!(k, "model|provider|unset|v98|full|novision|ctxnone");
 }
 
 #[test]

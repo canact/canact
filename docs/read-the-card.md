@@ -22,9 +22,10 @@ to XML, and whether to repair JSON. It is not a rank of the model.
 The fixed probe tool set is what canact sends. `tool_selection` sends
 eight names: `read_file`, `edit_file`, `doc_set`, `search`,
 `run_command`, `list_dir`, `md_replace_section`, and `write_file`.
-`parallel_tool_scale` sends `read_file` only. That set is not the
-caller's schema. This page does not describe a host-supplied tool
-list.
+`parallel_tool_scale` and `tool_restraint` send `read_file` only.
+`tool_restraint` asks a question that does not need a tool. That set
+is not the caller's schema. This page does not describe a
+host-supplied tool list.
 
 The context ladder climbs 4096, then 8192, then 16384. `--cheap` and
 `--suite=policy` stop after 4096. `--full` and `--suite=all` continue
@@ -33,7 +34,7 @@ larger than that prior. The 4096 rung still runs.
 
 `canact probe --json` prints the host-policy envelope. The cache file
 is `probes.json`. Entries last 30 days. The cache key includes the
-suite version (currently 97). `fromCache` is true only when this
+suite version (currently 98). `fromCache` is true only when this
 print came from that file. `cacheable` means the result may be
 stored. A context-window rejection keeps the last passing ladder
 rung, and the card stays cacheable. A provider safety stop is not

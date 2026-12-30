@@ -250,7 +250,9 @@ pub const CACHE_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 ///      fraction; standalone probe retired (#178).
 ///      unified_diff grader 2: no echoable format card in the
 ///      prompt (#181).
-pub const PROBE_SUITE_VERSION: u32 = 97;
+/// v98: tool_restraint policy probe: tools offered, a question that
+///      does not need one; any tool call is Weak (#535).
+pub const PROBE_SUITE_VERSION: u32 = 98;
 
 /// Default per-dimension grader epoch. Bump one arm in
 /// [`current_grader_version`], not this suite constant.
@@ -1658,6 +1660,8 @@ fn key_knobs_match_suite(
 /// on a `greet.rs` line. Epoch 4 scores the rename only inside the
 /// `greet.rs` file section. Epoch 3 uses the same comment strip as
 /// search_replace. A cached score from an older epoch is probed again.
+/// `tool_restraint` 1 is Strong when the reply has no tool call and
+/// Weak when tools were offered and the model called one.
 pub fn current_grader_version(name: &str) -> u32 {
     match name {
         "max_tokens_compliance" => 2,
@@ -1757,6 +1761,8 @@ pub fn current_grader_version(name: &str) -> u32 {
         // 2: an edits array with no valid edit is Weak. Epoch 1 scored
         // that array Medium, which turned nested tool args on.
         "nested_arguments" => 2,
+        // 1: text-only is Strong. Any tool call is Weak.
+        "tool_restraint" => 1,
         _ => DEFAULT_GRADER_VERSION,
     }
 }
@@ -2940,7 +2946,7 @@ mod caller_tool_cache_tests {
             strip_tools_suffix("m|ollama|unset|v97|policy|novision|ctx4096"),
             "m|ollama|unset|v97|policy|novision|ctx4096"
         );
-        assert_eq!(PROBE_SUITE_VERSION, 97);
+        assert_eq!(PROBE_SUITE_VERSION, 98);
 
         let mut cache = ProbeCache::default();
         cache

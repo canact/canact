@@ -49,6 +49,7 @@ fn sample() -> CapabilityProfile {
     p.nested_arguments = pr("nested_arguments", CapabilityLevel::Strong);
     p.vision = pr("vision", CapabilityLevel::Weak);
     p.tool_selection = pr("tool_selection", CapabilityLevel::Medium);
+    p.tool_restraint = pr("tool_restraint", CapabilityLevel::Strong);
     p.streaming_tool_calls = pr("streaming_tool_calls", CapabilityLevel::Strong);
     p.one_shot_tool_plan = pr("one_shot_tool_plan", CapabilityLevel::Strong);
     p.multi_turn_task_sequencing = pr("multi_turn_task_sequencing", CapabilityLevel::Strong);

@@ -427,6 +427,8 @@ define_probe_dimensions! {
         vision,
         /// Result of the tool-selection probe (picking the right tool from a set).
         tool_selection,
+        /// Result of the tool-restraint probe (withhold a tool when none is needed).
+        tool_restraint,
         /// Result of the XML fallback tool-calling probe.
         xml_tool_calling,
         /// Result of the streaming tool-call probe.
@@ -461,6 +463,7 @@ pub const TOOL_PROBE_NAMES: &[&str] = &[
     "complex_tool_calling",
     "nested_arguments",
     "tool_selection",
+    "tool_restraint",
     "streaming_tool_calls",
     "parallel_tool_scale",
     "one_shot_tool_plan",
@@ -487,6 +490,7 @@ pub const POLICY_DIMENSION_NAMES: &[&str] = &[
     "nested_arguments",
     "vision",
     "tool_selection",
+    "tool_restraint",
     "xml_tool_calling",
     "streaming_tool_calls",
     "multi_turn_task_sequencing",
@@ -946,6 +950,7 @@ mod recommended_context_tests {
         p.nested_arguments = probe("nested_arguments");
         p.vision = probe("vision");
         p.tool_selection = probe("tool_selection");
+        p.tool_restraint = probe("tool_restraint");
         p.xml_tool_calling = probe("xml_tool_calling");
         p.streaming_tool_calls = probe("streaming_tool_calls");
         p.one_shot_tool_plan = probe("one_shot_tool_plan");

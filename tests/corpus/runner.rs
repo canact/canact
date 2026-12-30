@@ -29,6 +29,7 @@ fn sample_profile() -> CapabilityProfile {
     p.nested_arguments = pr("nested_arguments");
     p.vision = pr("vision");
     p.tool_selection = pr("tool_selection");
+    p.tool_restraint = pr("tool_restraint");
     p.xml_tool_calling = pr("xml_tool_calling");
     p.streaming_tool_calls = pr("streaming_tool_calls");
     p.one_shot_tool_plan = pr("one_shot_tool_plan");
@@ -1029,7 +1030,7 @@ async fn runner_returns_complete_profile() {
         .run()
         .await
         .expect("run");
-    assert_eq!(DIMENSION_NAMES.len(), 20);
+    assert_eq!(DIMENSION_NAMES.len(), 21);
     for &name in DIMENSION_NAMES {
         let result = profile
             .dimension_result(name)

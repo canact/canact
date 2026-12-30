@@ -48,7 +48,8 @@ pub use system_message_adherence::probe_system_message_adherence;
 pub use token_efficiency::probe_token_efficiency;
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use tool_calling::{
-    probe_complex_tool_calling, probe_nested_arguments, probe_tool_calling, probe_tool_selection,
+    probe_complex_tool_calling, probe_nested_arguments, probe_tool_calling, probe_tool_restraint,
+    probe_tool_selection,
 };
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use vision::probe_vision;
@@ -71,7 +72,7 @@ pub(crate) use system_message_adherence::probe_system_message_adherence_opts;
 pub(crate) use token_efficiency::probe_token_efficiency_opts;
 pub(crate) use tool_calling::{
     probe_complex_tool_calling_opts, probe_nested_arguments_opts, probe_tool_calling_opts,
-    probe_tool_selection_opts, probe_tool_selection_with_opts,
+    probe_tool_restraint_opts, probe_tool_selection_opts, probe_tool_selection_with_opts,
 };
 pub(crate) use vision::probe_vision_opts;
 pub(crate) use xml_fallback::probe_xml_tool_calling_opts;
@@ -829,6 +830,7 @@ mod length_policy_tests {
             "complex_tool_calling" => probe_complex_tool_calling(&llm).await,
             "nested_arguments" => probe_nested_arguments(&llm).await,
             "tool_calling" => probe_tool_calling(&llm).await,
+            "tool_restraint" => probe_tool_restraint(&llm).await,
             "tool_selection" => probe_tool_selection(&llm).await,
             "vision" => probe_vision(&llm).await,
             "xml_tool_calling" => probe_xml_tool_calling(&llm).await,
@@ -856,6 +858,7 @@ mod length_policy_tests {
             "complex_tool_calling",
             "nested_arguments",
             "tool_calling",
+            "tool_restraint",
             "tool_selection",
             "vision",
             "xml_tool_calling",

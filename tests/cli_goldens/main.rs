@@ -346,6 +346,7 @@ fn cached_profile(tool: CapabilityLevel, xml: CapabilityLevel) -> CapabilityProf
     p.nested_arguments = pr("nested_arguments", CapabilityLevel::Weak);
     p.vision = pr("vision", CapabilityLevel::Weak);
     p.tool_selection = pr("tool_selection", CapabilityLevel::Weak);
+    p.tool_restraint = pr("tool_restraint", CapabilityLevel::Weak);
     p.streaming_tool_calls = pr("streaming_tool_calls", CapabilityLevel::Weak);
     p.one_shot_tool_plan = pr("one_shot_tool_plan", CapabilityLevel::Weak);
     p.multi_turn_task_sequencing = pr("multi_turn_task_sequencing", CapabilityLevel::Weak);
@@ -3244,6 +3245,7 @@ fn dry_run_suite_all_lists_diagnostics() {
     );
     assert!(cheap_stdout.contains("tool_calling"), "{cheap_stdout}");
     assert!(cheap_stdout.contains("tool_selection"), "{cheap_stdout}");
+    assert!(cheap_stdout.contains("tool_restraint"), "{cheap_stdout}");
     for name in [
         "token_efficiency",
         "system_message_adherence",
