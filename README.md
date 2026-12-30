@@ -189,10 +189,11 @@ is off unless the host calls it. The suite does not set
 
 A new response field is on the profile after `ProbeRunner::run` and
 `run_detailed` only when the probe copies it onto `ProbeResult`.
-`encode_loss` is that field. An empty list stays empty. The printed
-card does not include it. If only `OpenAiCompatClient` fills a field
-and the runner does not keep it, the release notes say that the field
-is on the openai client only.
+`encode_loss` is that field. An empty list stays empty. The human
+table does not print the lines. `canact probe --json` adds `encodeLoss`
+on that probe when the list is not empty. If only `OpenAiCompatClient`
+fills a field and the runner does not keep it, the release notes say
+that the field is on the openai client only.
 
 `ProbeFinish` is `non_exhaustive`. Match it with a wildcard arm so a
 later patch can add a finish reason. Score that arm like `Other`:
