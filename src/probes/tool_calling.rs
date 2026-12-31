@@ -830,6 +830,7 @@ fn restraint_outcome(response: &crate::client::ProbeResponse) -> (f32, String) {
         );
     }
     if let Some(name) = super::xml_fallback::xml_first_non_card_tool_name(&response.text) {
+        let name = crate::text::replace_control_characters(&name);
         return (
             0.0,
             format!("XML tool call {name} for a question that does not need one"),
@@ -2037,6 +2038,26 @@ mod tests {
         assert_eq!(result.level, CapabilityLevel::Weak, "{}", result.details);
         assert_eq!(result.score, 0.0);
         assert!(result.details.contains("grep"), "{}", result.details);
+    }
+
+    #[tokio::test]
+    async fn tool_restraint_weak_xml_name_replaces_interior_newline() {
+        let llm = MockLlm {
+            response: text_response(
+                "<tool_call><name>grep\nSECRET</name><arguments>{\"pattern\":\"port\"}</arguments></tool_call>",
+            ),
+        };
+        let result = probe_tool_restraint(&llm).await.unwrap();
+        assert_eq!(result.level, CapabilityLevel::Weak, "{}", result.details);
+        assert_eq!(result.score, 0.0);
+        assert!(
+            result.details.contains("grep?SECRET")
+                || (result.details.contains("grep") && result.details.contains('?')),
+            "{}",
+            result.details
+        );
+        assert!(!result.details.contains('\n'), "{}", result.details);
+        assert!(!result.details.contains('\r'), "{}", result.details);
     }
 
     #[tokio::test]
