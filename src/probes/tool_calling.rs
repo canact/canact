@@ -158,7 +158,13 @@ fn score_read_file_calls(calls: &[ProbeToolCall]) -> (f32, String) {
         }
     }
     if let Some(name) = named {
-        (0.5, format!("Tool call present but imprecise: name={name}"))
+        (
+            0.5,
+            format!(
+                "Tool call present but imprecise: name={}",
+                crate::text::replace_control_characters(name)
+            ),
+        )
     } else {
         (0.0, "Tool call has empty name".to_string())
     }
@@ -1135,6 +1141,21 @@ mod tests {
             result.details
         );
         assert_eq!(llm.chats(), 3);
+    }
+
+    #[tokio::test]
+    async fn tool_calling_imprecise_name_strips_control_characters() {
+        let llm = MockLlm {
+            response: tool_call_response_named("grep\nSECRET"),
+        };
+        let result = probe_tool_calling(&llm).await.unwrap();
+        assert_eq!(result.score, 0.5);
+        assert!(
+            result.details.contains("name=grep?SECRET"),
+            "{}",
+            result.details
+        );
+        assert!(!result.details.contains('\n'), "{}", result.details);
     }
 
     #[tokio::test]
