@@ -891,10 +891,19 @@ fn anthropic_key_for_route(
 }
 
 fn default_cache_path() -> PathBuf {
-    dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("canact")
-        .join("probes.json")
+    cache_dir_root().join("canact").join("probes.json")
+}
+
+fn cache_dir_root() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA")
+            && !local.is_empty()
+        {
+            return PathBuf::from(local);
+        }
+    }
+    dirs::cache_dir().unwrap_or_else(std::env::temp_dir)
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -1518,6 +1527,7 @@ mod tests {
         _lock: MutexGuard<'static, ()>,
         prev_home: Option<OsString>,
         prev_userprofile: Option<OsString>,
+        prev_localappdata: Option<OsString>,
         prev_xdg: Option<OsString>,
         _dir: tempfile::TempDir,
     }
@@ -1528,38 +1538,47 @@ mod tests {
             let dir = tempfile::tempdir().expect("temp home");
             let prev_home = std::env::var_os("HOME");
             let prev_userprofile = std::env::var_os("USERPROFILE");
+            let prev_localappdata = std::env::var_os("LOCALAPPDATA");
             let prev_xdg = std::env::var_os("XDG_CACHE_HOME");
             let xdg = dir.path().join("cache");
+            // LOCALAPPDATA is the Windows cache root. Do not set TMP:
+            // parallel tempfile::TempDir would nest here and Drop would
+            // delete those files.
             unsafe {
                 std::env::set_var("HOME", dir.path());
                 std::env::set_var("USERPROFILE", dir.path());
+                std::env::set_var("LOCALAPPDATA", dir.path());
                 std::env::set_var("XDG_CACHE_HOME", &xdg);
             }
             Self {
                 _lock: lock,
                 prev_home,
                 prev_userprofile,
+                prev_localappdata,
                 prev_xdg,
                 _dir: dir,
             }
+        }
+
+        fn path(&self) -> &std::path::Path {
+            self._dir.path()
         }
     }
 
     impl Drop for IsolatedHome {
         fn drop(&mut self) {
-            unsafe {
-                match &self.prev_home {
-                    Some(v) => std::env::set_var("HOME", v),
-                    None => std::env::remove_var("HOME"),
-                }
-                match &self.prev_userprofile {
-                    Some(v) => std::env::set_var("USERPROFILE", v),
-                    None => std::env::remove_var("USERPROFILE"),
-                }
-                match &self.prev_xdg {
-                    Some(v) => std::env::set_var("XDG_CACHE_HOME", v),
-                    None => std::env::remove_var("XDG_CACHE_HOME"),
-                }
+            restore_os("HOME", self.prev_home.as_ref());
+            restore_os("USERPROFILE", self.prev_userprofile.as_ref());
+            restore_os("LOCALAPPDATA", self.prev_localappdata.as_ref());
+            restore_os("XDG_CACHE_HOME", self.prev_xdg.as_ref());
+        }
+    }
+
+    fn restore_os(key: &str, prev: Option<&OsString>) {
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
             }
         }
     }
@@ -2234,11 +2253,18 @@ mod tests {
 
     #[test]
     fn default_cache_path_joins_dirs_cache() {
-        let expected = dirs::cache_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("canact")
-            .join("probes.json");
+        let expected = cache_dir_root().join("canact").join("probes.json");
         assert_eq!(default_cache_path(), expected);
+    }
+
+    #[test]
+    fn isolated_home_keeps_default_cache_off_the_host() {
+        let home = IsolatedHome::new();
+        let path = default_cache_path();
+        assert!(
+            path.starts_with(home.path()),
+            "default cache leaked to {path:?}"
+        );
     }
 
     struct FooKeyEnv {
