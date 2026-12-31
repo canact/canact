@@ -442,9 +442,29 @@ fn unparsed_non_card_name(block: &str) -> Option<String> {
 }
 
 /// `{'path':'param'}` is JSON once each `'` is a `"`.
+/// A trailing comma before `}` or `]` is dropped once, so
+/// `{'path':'param',}` is still the card.
 fn json_with_single_quotes_normalized(args_str: &str) -> Option<serde_json::Value> {
     let normalized = args_str.trim().replace('\'', "\"");
-    serde_json::from_str(&normalized).ok()
+    serde_json::from_str(&normalized)
+        .ok()
+        .or_else(|| serde_json::from_str(&strip_one_trailing_comma(&normalized)).ok())
+}
+
+fn strip_one_trailing_comma(text: &str) -> String {
+    let trimmed = text.trim();
+    let Some(close) = trimmed.chars().last() else {
+        return trimmed.to_string();
+    };
+    if close != '}' && close != ']' {
+        return trimmed.to_string();
+    }
+    let head = trimmed[..trimmed.len() - close.len_utf8()].trim_end();
+    if head.ends_with(',') {
+        format!("{}{close}", head[..head.len() - 1].trim_end())
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn parse_xml_arguments(args_str: &str) -> Option<serde_json::Value> {

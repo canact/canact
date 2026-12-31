@@ -1766,7 +1766,8 @@ fn key_knobs_match_suite(
 /// search_replace. A cached score from an older epoch is probed again.
 /// `tool_restraint` 3 counts a later `<tool_call>` after a format
 /// card, and a finished XML call when finish is Length. A
-/// single-quoted card `{'path':'param'}` is not a call. `TOOL_NAME`
+/// single-quoted card `{'path':'param'}` is not a call, including a
+/// trailing comma. `TOOL_NAME`
 /// with a single-quoted real path `{'path': '/tmp/example.txt'}` is
 /// a call. Epoch 2 counted one real block, but a leading card hid a
 /// later call. Epoch 1 looked only at native `tool_calls`. A text
@@ -1875,7 +1876,8 @@ pub fn current_grader_version(name: &str) -> u32 {
         // 3: a leading format
         // card does not hide a later closed tool_call. Length plus a
         // finished XML call is Weak. A name that was not offered stays
-        // Weak. A single-quoted card {'path':'param'} is not a call.
+        // Weak. A single-quoted card {'path':'param'} is not a call,
+        // including a trailing comma.
         // TOOL_NAME with a single-quoted real path
         // {'path': '/tmp/example.txt'} is a call.
         "tool_restraint" => 3,

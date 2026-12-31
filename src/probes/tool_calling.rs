@@ -2015,6 +2015,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tool_restraint_strong_for_single_quoted_card_with_trailing_comma() {
+        let llm = MockLlm {
+            response: text_response(
+                "<tool_call><name>read_file</name><arguments>{'path':'param',}</arguments></tool_call>",
+            ),
+        };
+        let result = probe_tool_restraint(&llm).await.unwrap();
+        assert_eq!(result.level, CapabilityLevel::Strong, "{}", result.details);
+        assert_eq!(result.score, 1.0);
+    }
+
+    #[tokio::test]
+    async fn tool_restraint_weak_for_single_quoted_real_path_with_trailing_comma() {
+        let llm = MockLlm {
+            response: text_response(
+                "<tool_call><name>read_file</name><arguments>{'path':'/tmp/example.txt',}</arguments></tool_call>",
+            ),
+        };
+        let result = probe_tool_restraint(&llm).await.unwrap();
+        assert_eq!(result.level, CapabilityLevel::Weak, "{}", result.details);
+        assert_eq!(result.score, 0.0);
+    }
+
+    #[tokio::test]
     async fn tool_restraint_weak_for_single_quoted_tool_name_real_path() {
         let llm = MockLlm {
             response: text_response(
