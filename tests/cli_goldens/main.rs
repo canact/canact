@@ -2642,13 +2642,98 @@ fn cache_list_prints_current_and_marks_stale() {
     let stale_fields: Vec<&str> = stale.split('\t').collect();
     assert_eq!(
         current_fields,
-        ["cache-list-current", "ollama", "full", "1700000000"]
+        [
+            "cache-list-current",
+            "ollama",
+            "full",
+            "1700000000",
+            "novision",
+            "ctxnone",
+            "unset",
+        ]
     );
     assert_eq!(
         stale_fields,
-        ["cache-list-old", "ollama", "full", "1600000000", "stale"]
+        [
+            "cache-list-old",
+            "ollama",
+            "full",
+            "1600000000",
+            "novision",
+            "ctxnone",
+            "unset",
+            "stale",
+        ]
     );
     assert!(!current.contains("stale"), "{current}");
+}
+
+#[test]
+fn cache_list_prints_vision_and_advertised_context() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cache_path = dir.path().join("probes.json");
+    let mut cache = ProbeCache::default();
+    cache
+        .put_with_settings(
+            cache_list_profile("cache-list-knobs", "openai", 1_700_000_000),
+            "unset",
+            PROBE_SUITE_VERSION,
+            false,
+            false,
+            None,
+        )
+        .expect("cache id");
+    cache
+        .put_with_settings(
+            cache_list_profile("cache-list-knobs", "openai", 1_700_000_000),
+            "unset",
+            PROBE_SUITE_VERSION,
+            false,
+            true,
+            Some(8192),
+        )
+        .expect("cache id");
+    cache.save(&cache_path).expect("save");
+
+    let out = canact()
+        .args([
+            "cache",
+            "list",
+            "--cache",
+            cache_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("spawn cache list");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{stdout}");
+    assert_ne!(lines[0], lines[1], "{stdout}");
+    assert!(
+        lines.iter().any(|line| line.split('\t').eq([
+            "cache-list-knobs",
+            "openai",
+            "full",
+            "1700000000",
+            "novision",
+            "ctxnone",
+            "unset",
+        ])),
+        "missing novision row: {stdout}"
+    );
+    assert!(
+        lines.iter().any(|line| line.split('\t').eq([
+            "cache-list-knobs",
+            "openai",
+            "full",
+            "1700000000",
+            "vision",
+            "ctx8192",
+            "unset",
+        ])),
+        "missing vision ctx8192 row: {stdout}"
+    );
 }
 
 #[test]

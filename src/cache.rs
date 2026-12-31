@@ -395,6 +395,14 @@ pub struct CacheListRow {
     pub suite: SuiteTier,
     /// `profile.probed_at`, not `cached_at`.
     pub probed_at: u64,
+    /// Vision knob from the cache key (`vision` vs `novision`).
+    pub vision: bool,
+    /// Advertised context from the cache key (`ctx8192` vs `ctxnone`).
+    pub advertised_context: Option<u32>,
+    /// Reasoning effort stored on the row.
+    pub reasoning_effort: String,
+    /// Key ends with a caller tool-list digest.
+    pub custom_tools: bool,
     /// `probe_suite_version` is not [`PROBE_SUITE_VERSION`].
     pub stale: bool,
 }
@@ -1135,6 +1143,10 @@ impl ProbeCache {
                 provider: entry.profile.provider.clone(),
                 suite: key_suite(key),
                 probed_at: entry.profile.probed_at,
+                vision: key_is_vision(key),
+                advertised_context: key_advertised(key),
+                reasoning_effort: entry.reasoning_effort.clone(),
+                custom_tools: has_tools_suffix(key),
                 stale: entry.probe_suite_version != PROBE_SUITE_VERSION,
             })
             .collect();
@@ -1143,6 +1155,10 @@ impl ProbeCache {
                 .cmp(&b.model_id)
                 .then_with(|| a.provider.cmp(&b.provider))
                 .then_with(|| a.suite.as_str().cmp(b.suite.as_str()))
+                .then_with(|| a.vision.cmp(&b.vision))
+                .then_with(|| a.advertised_context.cmp(&b.advertised_context))
+                .then_with(|| a.reasoning_effort.cmp(&b.reasoning_effort))
+                .then_with(|| a.custom_tools.cmp(&b.custom_tools))
                 .then_with(|| a.probed_at.cmp(&b.probed_at))
         });
         rows
@@ -3000,6 +3016,30 @@ mod caller_tool_cache_tests {
                 parameters: &tool.parameters,
             })
             .collect()
+    }
+
+    #[test]
+    fn list_rows_keep_vision_and_advertised_context_apart() {
+        let mut cache = ProbeCache::default();
+        let mut none = CapabilityProfile::unprobed("dup", "openai");
+        none.probed_at = 1_700_000_000;
+        let vis = none.clone();
+        cache
+            .put_with_settings(none, "unset", PROBE_SUITE_VERSION, false, false, None)
+            .expect("cache id");
+        cache
+            .put_with_settings(vis, "unset", PROBE_SUITE_VERSION, false, true, Some(8192))
+            .expect("cache id");
+        let rows = cache.list_rows(None);
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .any(|row| !row.vision && row.advertised_context.is_none())
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.vision && row.advertised_context == Some(8192))
+        );
     }
 
     #[test]
