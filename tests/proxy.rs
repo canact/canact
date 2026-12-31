@@ -100,9 +100,7 @@ fn canact() -> Command {
     cmd.env_remove("XDG_CONFIG_HOME");
     cmd.env_remove("WIREMUX_PROFILE_DIR");
     cmd.env("WIREMUX_NO_SHIPPED_PRESETS", "1");
-    cmd.env("HOME", isolated_home());
-    #[cfg(windows)]
-    cmd.env("USERPROFILE", isolated_home());
+    private_cache_env(&mut cmd, isolated_home());
     cmd
 }
 

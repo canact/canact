@@ -31,6 +31,8 @@ fn canact() -> Command {
     cmd.env("HOME", isolated_home());
     #[cfg(windows)]
     cmd.env("USERPROFILE", isolated_home());
+    #[cfg(windows)]
+    cmd.env("LOCALAPPDATA", isolated_home());
     cmd
 }
 
@@ -2431,9 +2433,8 @@ fn default_cache_path_for_home(home: &std::path::Path) -> std::path::PathBuf {
 
 #[test]
 fn cache_path_prints_default_without_creating_it() {
-    // A temp USERPROFILE has no AppData\Local, so known-folder lookup
-    // fails and the CLI uses the temp dir. Keep the real profile and
-    // compare with dirs::cache_dir(). Unix paths follow HOME.
+    // Host cache root: restore USERPROFILE and LOCALAPPDATA so this
+    // matches dirs::cache_dir(). Isolated LOCALAPPDATA is a different test.
     #[cfg(windows)]
     let expected = dirs::cache_dir()
         .expect("cache dir")
@@ -2455,6 +2456,15 @@ fn cache_path_prints_default_without_creating_it() {
         }
         None => {
             cmd.env_remove("USERPROFILE");
+        }
+    }
+    #[cfg(windows)]
+    match std::env::var_os("LOCALAPPDATA") {
+        Some(local) => {
+            cmd.env("LOCALAPPDATA", local);
+        }
+        None => {
+            cmd.env_remove("LOCALAPPDATA");
         }
     }
     #[cfg(not(windows))]
@@ -2487,6 +2497,30 @@ fn cache_path_prints_default_without_creating_it() {
     if !parent_before {
         assert!(!parent.exists(), "cache path created {}", parent.display());
     }
+}
+
+#[test]
+fn cache_path_follows_isolated_localappdata() {
+    let home = tempfile::tempdir().expect("home");
+    #[cfg(windows)]
+    let expected = home.path().join("canact").join("probes.json");
+    #[cfg(not(windows))]
+    let expected = default_cache_path_for_home(home.path());
+    let mut cmd = canact();
+    cmd.env("HOME", home.path());
+    cmd.env("USERPROFILE", home.path());
+    #[cfg(windows)]
+    cmd.env("LOCALAPPDATA", home.path());
+    let out = cmd
+        .args(["cache", "path"])
+        .output()
+        .expect("spawn cache path");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+    let line = stdout.trim_end_matches(['\r', '\n']);
+    assert_eq!(line, expected.to_str().expect("utf8 path"), "{stdout}");
+    assert!(!expected.exists(), "isolated cache path was created");
 }
 
 #[test]

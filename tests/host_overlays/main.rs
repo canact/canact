@@ -187,6 +187,8 @@ fn canact() -> Command {
     cmd.env("HOME", isolated_home());
     #[cfg(windows)]
     cmd.env("USERPROFILE", isolated_home());
+    #[cfg(windows)]
+    cmd.env("LOCALAPPDATA", isolated_home());
     cmd
 }
 
