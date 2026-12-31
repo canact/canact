@@ -548,7 +548,7 @@ fn write_profile_text(text: &str) -> std::path::PathBuf {
     path
 }
 
-fn assert_refuses_before_bind(profile: &std::path::Path, stderr_has: &str) {
+fn assert_refuses_before_bind(profile: &std::path::Path, stderr_has: &str) -> String {
     let port = free_port();
     let listen = format!("127.0.0.1:{port}");
     let out = canact()
@@ -562,7 +562,7 @@ fn assert_refuses_before_bind(profile: &std::path::Path, stderr_has: &str) {
         .output()
         .expect("spawn");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         !out.status.success(),
         "expected non-zero\nstdout:\n{stdout}\nstderr:\n{stderr}"
@@ -583,6 +583,7 @@ fn assert_refuses_before_bind(profile: &std::path::Path, stderr_has: &str) {
         "{stderr}"
     );
     assert_not_listening(&listen);
+    stderr
 }
 
 #[test]
@@ -590,8 +591,12 @@ fn proxy_empty_model_list_does_not_listen() {
     let _guard = acquire_live_proxy_lock();
     let (upstream, _) = start_mock(MockMode::Strong, ModelList::Empty);
     let profile = write_profile(upstream);
-    let name = profile.to_string_lossy().into_owned();
-    assert_refuses_before_bind(&profile, &format!("profile {name} listed 0 models"));
+    let path = profile.to_string_lossy().into_owned();
+    let stderr = assert_refuses_before_bind(&profile, "profile canact-proxy-mock listed 0 models");
+    assert!(
+        !stderr.contains(&path),
+        "catalog error named the file path:\n{stderr}"
+    );
 }
 
 #[test]
@@ -599,8 +604,12 @@ fn proxy_two_model_list_does_not_listen() {
     let _guard = acquire_live_proxy_lock();
     let (upstream, _) = start_mock(MockMode::Strong, ModelList::Two);
     let profile = write_profile(upstream);
-    let name = profile.to_string_lossy().into_owned();
-    assert_refuses_before_bind(&profile, &format!("profile {name} listed 2 models"));
+    let path = profile.to_string_lossy().into_owned();
+    let stderr = assert_refuses_before_bind(&profile, "profile canact-proxy-mock listed 2 models");
+    assert!(
+        !stderr.contains(&path),
+        "catalog error named the file path:\n{stderr}"
+    );
 }
 
 #[test]
