@@ -114,6 +114,26 @@ fn unspecified_catalog_keeps_cheap_full_isolation() {
 }
 
 #[test]
+fn unspecified_advertised_reuses_ctx_and_keeps_vision() {
+    let mut cache = ProbeCache::default();
+    cache
+        .put_with_suite(sample_profile(), SuiteTier::Policy, false, Some(8192))
+        .expect("novision ctx");
+    let (found, policy, advertised) = cache
+        .find_profile_unspecified_advertised_suite("m", "p", SuiteTier::Policy, false)
+        .expect("novision advertised");
+    assert!(policy);
+    assert_eq!(advertised, Some(8192));
+    assert_eq!(found.model_id, "m");
+    assert!(
+        cache
+            .find_profile_unspecified_advertised_suite("m", "p", SuiteTier::Policy, true)
+            .is_none(),
+        "vision lookup must not reuse a novision catalog row"
+    );
+}
+
+#[test]
 fn cache_key_includes_advertised_context() {
     let none = ProbeCache::cache_key_with_knobs("m", "p", "unset", 7, false, false, None);
     let cap = ProbeCache::cache_key_with_knobs("m", "p", "unset", 7, false, false, Some(2000));
