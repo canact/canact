@@ -22,9 +22,11 @@ const TOOL_CALLING_DRAWS: usize = 3;
 /// Probe whether the model can produce proper native tool calls.
 ///
 /// Sends the same `read_file` request three times. The stored score is
-/// the minimum of the draws that finished. A transport error before any
-/// draw finishes is that error. A later transport error does not lower
-/// the score and does not drop the finished draws.
+/// the minimum of the draws that finished. A malformed finish with no
+/// tool call is a finished score of 0.0. A transport error, a safety
+/// stop, or a truncated reply before any draw finishes is that error.
+/// A later error of that kind does not lower the score and does not
+/// drop the finished draws.
 ///
 /// Per draw:
 /// - `1.0` - valid tool call with the correct name and `path` as a string
@@ -76,6 +78,14 @@ pub(crate) async fn probe_tool_calling_opts<C: ProbeClient>(
             }
         };
         if let Err(err) = refuse_truncated_tool_call(&response) {
+            if malformed_tool_error(&err) {
+                finished.push(FinishedDraw {
+                    score: 0.0,
+                    details: "Model emitted a malformed tool call".to_string(),
+                    encode_loss: response.encode_loss,
+                });
+                continue;
+            }
             if finished.is_empty() {
                 return Err(err);
             }
@@ -117,6 +127,10 @@ pub(crate) async fn probe_tool_calling_opts<C: ProbeClient>(
     })
 }
 
+fn malformed_tool_error(err: &ProbeError) -> bool {
+    matches!(err, ProbeError::Llm(msg) if msg.to_ascii_lowercase().contains("malformed_function_call"))
+}
+
 struct FinishedDraw {
     score: f32,
     details: String,
@@ -144,7 +158,13 @@ fn score_read_file_calls(calls: &[ProbeToolCall]) -> (f32, String) {
         }
     }
     if let Some(name) = named {
-        (0.5, format!("Tool call present but imprecise: name={name}"))
+        (
+            0.5,
+            format!(
+                "Tool call present but imprecise: name={}",
+                crate::text::replace_control_characters(name)
+            ),
+        )
     } else {
         (0.0, "Tool call has empty name".to_string())
     }
@@ -1089,6 +1109,53 @@ mod tests {
             result.details
         );
         assert_eq!(llm.chats(), 3);
+    }
+
+    #[tokio::test]
+    async fn tool_calling_malformed_draw_keeps_the_card_off_strong() {
+        let malformed = ProbeResponse {
+            text: String::new(),
+            tool_calls: Vec::new(),
+            finish: ProbeFinish::Malformed,
+            usage: None,
+            encode_loss: Vec::new(),
+        };
+        let llm = ScriptedMock::new(vec![
+            Script::Ok(tool_call_response()),
+            Script::Ok(malformed),
+            Script::Ok(tool_call_response()),
+        ]);
+        let result = probe_tool_calling(&llm).await.unwrap();
+        assert_ne!(result.level, CapabilityLevel::Strong);
+        assert_eq!(result.score, 0.0);
+        assert!(
+            result.details.contains("2 of 3 draws passed"),
+            "{}",
+            result.details
+        );
+        assert!(
+            result
+                .details
+                .contains("Model emitted a malformed tool call"),
+            "{}",
+            result.details
+        );
+        assert_eq!(llm.chats(), 3);
+    }
+
+    #[tokio::test]
+    async fn tool_calling_imprecise_name_strips_control_characters() {
+        let llm = MockLlm {
+            response: tool_call_response_named("grep\nSECRET"),
+        };
+        let result = probe_tool_calling(&llm).await.unwrap();
+        assert_eq!(result.score, 0.5);
+        assert!(
+            result.details.contains("name=grep?SECRET"),
+            "{}",
+            result.details
+        );
+        assert!(!result.details.contains('\n'), "{}", result.details);
     }
 
     #[tokio::test]
