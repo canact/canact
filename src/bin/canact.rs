@@ -1217,10 +1217,19 @@ fn trimmed_model_flag(raw: Option<&str>) -> Result<Option<&str>, u8> {
 }
 
 fn default_cache_path() -> PathBuf {
-    dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("canact")
-        .join("probes.json")
+    cache_dir_root().join("canact").join("probes.json")
+}
+
+fn cache_dir_root() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA")
+            && !local.is_empty()
+        {
+            return PathBuf::from(local);
+        }
+    }
+    dirs::cache_dir().unwrap_or_else(std::env::temp_dir)
 }
 
 fn parse_advertised_context(raw: &str) -> Result<u32, String> {
@@ -1824,10 +1833,7 @@ mod tests {
 
     #[test]
     fn default_cache_path_joins_dirs_cache() {
-        let expected = dirs::cache_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("canact")
-            .join("probes.json");
+        let expected = super::cache_dir_root().join("canact").join("probes.json");
         assert_eq!(super::default_cache_path(), expected);
     }
 
