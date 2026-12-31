@@ -1769,10 +1769,7 @@ mod probe_runner_loss_tests {
     ///
     /// Restraint matches the whole question. JSON output contains the
     /// same sentence inside a longer prompt and must not count.
-    const CALLER_TOOL_REQUESTS: &[&str] = &[
-        "SINGLE BEST tool",
-        "Read ALL FIVE of these files",
-    ];
+    const CALLER_TOOL_REQUESTS: &[&str] = &["SINGLE BEST tool", "Read ALL FIVE of these files"];
 
     fn assert_caller_tool_offers(recorded: &[Recorded]) {
         for marker in CALLER_TOOL_REQUESTS {

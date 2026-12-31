@@ -3,9 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::text::replace_control_characters;
-use crate::types::{
-    CORE_DIMENSION_NAMES, CapabilityProfile, ConstraintPlacement, DIMENSION_NAMES,
-};
+use crate::types::{CORE_DIMENSION_NAMES, CapabilityProfile, ConstraintPlacement, DIMENSION_NAMES};
 
 impl CapabilityProfile {
     /// Non-`--json` table printed by `canact probe`.
