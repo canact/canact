@@ -3,6 +3,25 @@
 release-please writes version headings from conventional commit
 titles on `main`. Do not keep an Unreleased section.
 
+## [0.15.0](https://github.com/canact/canact/compare/v0.14.0...v0.15.0) (2026-12-31)
+
+
+### Features
+
+* grade tool restraint and lock concurrent cache writes ([#538](https://github.com/canact/canact/issues/538)) ([0bec5a2](https://github.com/canact/canact/commit/0bec5a255150e6aab9a82c2b1e4942361073549c))
+* put encodeLoss on the host-policy JSON card ([#534](https://github.com/canact/canact/issues/534)) ([1b94e83](https://github.com/canact/canact/commit/1b94e835ada5f23543a0dbd21e20cafb954a876a))
+
+
+### Bug Fixes
+
+* **cli:** name the profile id when proxy refuses a catalog ([#540](https://github.com/canact/canact/issues/540)) ([b1a3902](https://github.com/canact/canact/commit/b1a3902417e5bbf665f673087e4822ec4606a0f4))
+* honor LOCALAPPDATA for the default probe cache ([#541](https://github.com/canact/canact/issues/541)) ([7056f49](https://github.com/canact/canact/commit/7056f49fa6d32d2f231b083847d47722192195e1))
+* name MCP schema keys the way the JSON card does ([#543](https://github.com/canact/canact/issues/543)) ([0b2cebb](https://github.com/canact/canact/commit/0b2cebb1efe7c85b588c24f52af015b8f5507b01))
+* pin wiremux 0.12.10 ([#533](https://github.com/canact/canact/issues/533)) ([3cc48da](https://github.com/canact/canact/commit/3cc48da92cca1200a07a2fb2485c7f8474e28aa6))
+* pin wiremux 0.12.9 ([#531](https://github.com/canact/canact/issues/531)) ([dd45b8d](https://github.com/canact/canact/commit/dd45b8d55ecf911f24efd12ee7267f6e0fd9cef4))
+* print vision and advertised context on cache list ([#544](https://github.com/canact/canact/issues/544)) ([f8ddb3c](https://github.com/canact/canact/commit/f8ddb3cea9e5053e9fb030edc8507aa4451d9f06))
+* reuse advertised cache rows when --no-vision is set ([#539](https://github.com/canact/canact/issues/539)) ([9bbc0af](https://github.com/canact/canact/commit/9bbc0af00a65377f6dbcfd6167423cfe186c0101))
+
 ## [0.14.0](https://github.com/canact/canact/compare/v0.13.1...v0.14.0) (2026-12-28)
 
 
