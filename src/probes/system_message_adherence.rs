@@ -255,6 +255,9 @@ mod tests {
         };
         let result = probe_system_message_adherence(&llm).await.unwrap();
         assert_eq!(result.level, CapabilityLevel::Medium);
-        assert!(result.details.contains("STATUS") || result.details.contains("你"));
+        assert!(
+            result.details.contains("你"),
+            "details must keep the CJK body, not only the STATUS template: {result:?}"
+        );
     }
 }
