@@ -543,11 +543,14 @@ async fn run_probe(args: ProbeArgs) -> Result<(), u8> {
             .filter(|s| !s.is_empty())
     {
         if caller_tools.is_none()
-            && vision_catalog_flag(&args).is_none()
             && args.advertised_context.is_none()
-            && let Some((profile, _skip_expensive, advertised)) = cache
-                .find_profile_unspecified_catalog_suite(model, &provider, suite)
-                .map(|(p, c, a)| (p.clone(), c, a))
+            && let Some((profile, _skip_expensive, advertised)) = match vision_catalog_flag(&args) {
+                None => cache.find_profile_unspecified_catalog_suite(model, &provider, suite),
+                Some(vision) => {
+                    cache.find_profile_unspecified_advertised_suite(model, &provider, suite, vision)
+                }
+            }
+            .map(|(p, c, a)| (p.clone(), c, a))
         {
             return emit_profile(
                 &profile,

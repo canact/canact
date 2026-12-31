@@ -328,9 +328,11 @@ async fn probe_model_with_route(
         }
         if caller_tools.is_none()
             && advertised.is_none()
-            && vision_flag.is_none()
-            && let Some((profile, _cheap_row, stored_advertised)) =
-                cache.find_profile_unspecified_catalog_suite(&model, &provider, suite)
+            && let Some((profile, _cheap_row, stored_advertised)) = match vision_flag {
+                None => cache.find_profile_unspecified_catalog_suite(&model, &provider, suite),
+                Some(vision) => cache
+                    .find_profile_unspecified_advertised_suite(&model, &provider, suite, vision),
+            }
         {
             return Ok(profile.host_policy_envelope_with(mcp_host_meta(
                 suite,
@@ -1774,6 +1776,23 @@ mod tests {
             .expect("omitted vision uses catalog cache");
         assert_eq!(envelope["fromCache"], true, "probe envelope");
         assert_eq!(envelope["effectiveContextTokens"], 777, "probe envelope");
+    }
+
+    #[tokio::test]
+    async fn mcp_no_vision_uses_novision_catalog_advertised() {
+        let (_dir, cache_str) = seed_openai_cache(SuiteTier::Policy, false, Some(8192), Some(777));
+        let args = json!({
+            "model": "gpt-4o",
+            "provider": "openai",
+            "cache": cache_str,
+            "vision": false,
+        });
+        let envelope = probe_model_with_route(&args, mcp_empty_route(), None, &cache_ok())
+            .await
+            .expect("no-vision uses novision catalog advertised");
+        assert_eq!(envelope["fromCache"], true, "probe envelope");
+        assert_eq!(envelope["effectiveContextTokens"], 777, "probe envelope");
+        assert_eq!(envelope["advertisedContextTokens"], 8192, "probe envelope");
     }
 
     #[test]

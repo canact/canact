@@ -688,6 +688,44 @@ impl ProbeCache {
             .map(|(key, entry)| (&entry.profile, key_is_policy(key), key_advertised(key)))
     }
 
+    /// Newest matching row when advertised was omitted but vision was set.
+    ///
+    /// Reuses a `GET /models` advertised window without another catalog
+    /// round trip. Vision stays exact so `--no-vision` does not pick a
+    /// vision row.
+    pub fn find_profile_unspecified_advertised_suite(
+        &self,
+        model_id: &str,
+        provider: &str,
+        suite: SuiteTier,
+        vision: bool,
+    ) -> Option<(&CapabilityProfile, bool, Option<u32>)> {
+        let want_cost = suite.as_str();
+        self.profiles
+            .iter()
+            .filter(|(key, entry)| {
+                Self::is_valid(entry)
+                    && entry.probe_suite_version == PROBE_SUITE_VERSION
+                    && models_equivalent(
+                        &entry.profile.model_id,
+                        model_id,
+                        provider,
+                        &entry.profile.provider,
+                    )
+                    && providers_equivalent(&entry.profile.provider, provider)
+                    && !has_tools_suffix(key)
+                    && strip_tools_suffix(key).rsplit('|').nth(2) == Some(want_cost)
+                    && key_is_vision(key) == vision
+            })
+            .max_by_key(|(_, entry)| {
+                (
+                    model_id_exact_rank(&entry.profile.model_id, model_id),
+                    entry.cached_at,
+                )
+            })
+            .map(|(key, entry)| (&entry.profile, key_is_policy(key), key_advertised(key)))
+    }
+
     /// Newest matching row for probe cache hits, with the stored suite.
     ///
     /// Keeps advertised isolation. Export uses [`Self::find_profile_with_cost`],
@@ -1646,6 +1684,10 @@ fn key_suite(key: &str) -> SuiteTier {
 
 fn key_is_policy(key: &str) -> bool {
     matches!(key_suite(key), SuiteTier::Policy)
+}
+
+fn key_is_vision(key: &str) -> bool {
+    strip_tools_suffix(key).rsplit('|').nth(1) == Some("vision")
 }
 
 fn key_knobs_match_suite(
