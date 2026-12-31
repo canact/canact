@@ -834,13 +834,24 @@ fn one_field(value: &str) -> String {
 }
 
 fn format_cache_list_line(row: &CacheListRow) -> String {
+    let vis = if row.vision { "vision" } else { "novision" };
+    let ctx = match row.advertised_context {
+        Some(n) => format!("ctx{n}"),
+        None => "ctxnone".to_owned(),
+    };
     let mut line = format!(
-        "{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}",
         one_field(&row.model_id),
         one_field(&row.provider),
         row.suite.as_str(),
-        row.probed_at
+        row.probed_at,
+        vis,
+        ctx,
+        one_field(&row.reasoning_effort)
     );
+    if row.custom_tools {
+        line.push_str("\ttools");
+    }
     if row.stale {
         line.push_str("\tstale");
     }
@@ -1445,6 +1456,10 @@ mod tests {
             provider: "ollama\0".to_owned(),
             suite: SuiteTier::Policy,
             probed_at: 1,
+            vision: false,
+            advertised_context: None,
+            reasoning_effort: "unset".to_owned(),
+            custom_tools: false,
             stale: false,
         };
         let line = format_cache_list_line(&row);
@@ -1460,6 +1475,10 @@ mod tests {
             provider: "ol\u{2029}lama".to_owned(),
             suite: SuiteTier::Policy,
             probed_at: 1,
+            vision: false,
+            advertised_context: None,
+            reasoning_effort: "unset".to_owned(),
+            custom_tools: false,
             stale: false,
         };
         let line = format_cache_list_line(&row);
@@ -1467,6 +1486,25 @@ mod tests {
         assert!(!line.contains('\u{2029}'), "{line}");
         assert!(line.contains("llama?3"), "{line}");
         assert!(line.contains("ol?lama"), "{line}");
+    }
+
+    #[test]
+    fn cache_list_line_names_vision_and_advertised_context() {
+        let row = CacheListRow {
+            model_id: "dup".to_owned(),
+            provider: "openai".to_owned(),
+            suite: SuiteTier::Full,
+            probed_at: 1_700_000_000,
+            vision: true,
+            advertised_context: Some(8192),
+            reasoning_effort: "unset".to_owned(),
+            custom_tools: false,
+            stale: false,
+        };
+        assert_eq!(
+            format_cache_list_line(&row),
+            "dup\topenai\tfull\t1700000000\tvision\tctx8192\tunset"
+        );
     }
 
     #[test]
