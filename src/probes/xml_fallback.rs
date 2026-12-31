@@ -463,8 +463,8 @@ fn strip_one_trailing_comma(text: &str) -> String {
         return trimmed.to_string();
     }
     let head = trimmed[..trimmed.len() - close.len_utf8()].trim_end();
-    if head.ends_with(',') {
-        format!("{}{close}", head[..head.len() - 1].trim_end())
+    if let Some(stripped) = head.strip_suffix(',') {
+        format!("{}{close}", stripped.trim_end())
     } else {
         trimmed.to_string()
     }
