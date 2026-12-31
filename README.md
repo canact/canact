@@ -236,7 +236,7 @@ fields are in [Read the card](docs/read-the-card.md).
 | `needsJsonRepair` | Completed JSON score is Medium or weaker |
 | `useStreamingForToolCalls` | Streaming tool-call probe completed Medium or stronger |
 | `supportsNestedToolArgs` | Nested-argument probe completed Medium or stronger |
-| `verifiedParallelToolCalls` | Floor: at least N parallel `read_file` calls (probe asks for 5) |
+| `verifiedParallelToolCalls` | Floor: at least N parallel calls of the offered tool. The builtin offer is `read_file`. The probe asks for 5. |
 | `agentLoop` | `full` / `assisted` / `single` when sequencing completed. JSON `null` when sequencing was skipped (a policy run). |
 | `recommendedContextTokens` | Verified floor: `min(advertised, measured)`. Not a host window. Advertised alone is never used. |
 | `maxOutputTokens` | Measured provider output cap. Never the input window. Omitted until measured. |

@@ -40,7 +40,7 @@ fn usable_read_path(arguments: &serde_json::Map<String, serde_json::Value>) -> O
 /// - `0.4` - 2 calls
 /// - `0.2` - 1 call
 /// - `0.1` - named `read_file` but no usable path
-/// - `0.0` - no tool calls
+/// - `0.0` - no call whose name is in the offer. Other names do not count.
 #[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_parallel_tool_scale<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
     probe_parallel_tool_scale_opts(llm, super::ProbeCallOpts::default()).await
@@ -152,7 +152,7 @@ pub(crate) async fn probe_parallel_tool_scale_with_opts<C: ProbeClient>(
 
     let details = if unique_count == 0 {
         if calls.is_empty() {
-            "no tool calls in one response (target 5 unique read_file)".to_string()
+            format!("no tool calls in one response (target 5 unique {label})")
         } else {
             format!(
                 "{} tool call(s), 0 unique {label} paths (target 5)",
@@ -263,7 +263,35 @@ mod tests {
         assert_eq!(result.level, CapabilityLevel::Weak);
         assert_eq!(result.score, 0.0);
         assert!(result.details.contains("no tool calls"));
+        assert!(result.details.contains("read_file"));
         assert!(!result.details.contains('['));
+    }
+
+    #[tokio::test]
+    async fn zero_calls_name_the_caller_tool() {
+        let caller = vec![super::tool(
+            "lookup_issue",
+            "Look up an issue by path.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" }
+                },
+                "required": ["path"]
+            }),
+        )];
+        let llm = MockLlm {
+            response: text_response("I would look that up."),
+        };
+        let result = probe_parallel_tool_scale_with(&llm, Some(&caller))
+            .await
+            .expect("caller scale");
+        assert!(
+            result.details.contains("lookup_issue"),
+            "{}",
+            result.details
+        );
+        assert!(!result.details.contains("read_file"), "{}", result.details);
     }
 
     #[tokio::test]
@@ -407,6 +435,21 @@ mod tests {
             })
             .collect();
         multi_tool_call_response(made)
+    }
+
+    #[tokio::test]
+    async fn off_offer_calls_score_zero() {
+        let llm = MockLlm {
+            response: calls_named("shell", 5),
+        };
+        let result = probe_parallel_tool_scale(&llm).await.unwrap();
+        assert_eq!(result.score, 0.0);
+        assert!(result.details.contains("tool call"), "{}", result.details);
+        assert!(
+            !result.details.contains("no tool calls"),
+            "{}",
+            result.details
+        );
     }
 
     #[tokio::test]

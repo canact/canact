@@ -318,6 +318,9 @@ fn argument_span_has_asked_path(span: &str) -> bool {
 
 /// Unparseable `{'param':'value'}` (and extra-key siblings) is the card.
 fn xml_arguments_text_is_format_card(args: &str) -> bool {
+    if let Some(parsed) = json_with_single_quotes_normalized(args) {
+        return is_xml_format_card_echo("read_file", &parsed);
+    }
     let t = args.trim();
     let lower = xml_visible_card_token(t).to_ascii_lowercase();
     if !((lower.contains("param") || lower.contains("path")) && lower.contains("value")) {
@@ -371,16 +374,100 @@ fn parse_xml_tool_block(text: &str) -> Option<(String, serde_json::Value)> {
     best_real.or(first)
 }
 
-/// Name from a real `<tool_call>` block.
+/// Name from a parsed `<tool_call>` block that is not a format-card echo.
 ///
-/// `None` for prose and for a format-card echo. Restraint uses this
-/// so a text-only XML call is the same kind of call as a native one.
+/// `None` for prose and for a format-card echo. [`parse_xml_tool_block`]
+/// prefers a real `read_file`, so a leading card hides a later call.
+/// [`xml_first_non_card_tool_name`] asks this once per closed block.
 pub(crate) fn xml_invoked_tool_name(text: &str) -> Option<String> {
     let (name, args) = parse_xml_tool_block(text)?;
     if name.trim().is_empty() || is_xml_format_card_echo(&name, &args) {
         return None;
     }
     Some(name)
+}
+
+/// First closed `<tool_call>` name that is not a format-card echo.
+///
+/// Walks every closed block. A leading format card does not hide a
+/// later call. Restraint uses this. The XML probe still prefers a
+/// real `read_file` via [`parse_xml_tool_block`].
+pub(crate) fn xml_first_non_card_tool_name(text: &str) -> Option<String> {
+    let mut search = 0;
+    while let Some(rel) = text.get(search..).and_then(|s| s.find("<tool_call>")) {
+        let open_at = search + rel;
+        let start = open_at + "<tool_call>".len();
+        let Some(end_rel) = text.get(start..).and_then(|s| s.find("</tool_call>")) else {
+            break;
+        };
+        let close_at = start + end_rel + "</tool_call>".len();
+        let closed = &text[open_at..close_at];
+        if let Some(name) = xml_invoked_tool_name(closed) {
+            return Some(name);
+        }
+        if let Some(name) = unparsed_non_card_name(&text[start..start + end_rel]) {
+            return Some(name);
+        }
+        search = close_at;
+    }
+    None
+}
+
+/// A closed block that is still a call when arguments did not parse
+/// as JSON. Single quotes are normalized first. A card, including
+/// `TOOL_NAME` with no real path, is not a call. Parsed blocks stay
+/// with [`xml_invoked_tool_name`].
+fn unparsed_non_card_name(block: &str) -> Option<String> {
+    let name = extract_xml_element_simple(block, "name")?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let args_str = extract_xml_element_simple(block, "arguments");
+    if let Some(args) = args_str.and_then(json_with_single_quotes_normalized) {
+        return if is_xml_format_card_echo(name, &args) {
+            None
+        } else {
+            Some(name.to_string())
+        };
+    }
+    if name == "TOOL_NAME" {
+        return None;
+    }
+    match args_str {
+        Some(args_str)
+            if parse_xml_arguments(args_str).is_some()
+                || xml_arguments_text_is_format_card(args_str) =>
+        {
+            None
+        }
+        _ => Some(name.to_string()),
+    }
+}
+
+/// `{'path':'param'}` is JSON once each `'` is a `"`.
+/// A trailing comma before `}` or `]` is dropped once, so
+/// `{'path':'param',}` is still the card.
+fn json_with_single_quotes_normalized(args_str: &str) -> Option<serde_json::Value> {
+    let normalized = args_str.trim().replace('\'', "\"");
+    serde_json::from_str(&normalized)
+        .ok()
+        .or_else(|| serde_json::from_str(&strip_one_trailing_comma(&normalized)).ok())
+}
+
+fn strip_one_trailing_comma(text: &str) -> String {
+    let trimmed = text.trim();
+    let Some(close) = trimmed.chars().last() else {
+        return trimmed.to_string();
+    };
+    if close != '}' && close != ']' {
+        return trimmed.to_string();
+    }
+    let head = trimmed[..trimmed.len() - close.len_utf8()].trim_end();
+    if let Some(stripped) = head.strip_suffix(',') {
+        format!("{}{close}", stripped.trim_end())
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn parse_xml_arguments(args_str: &str) -> Option<serde_json::Value> {
@@ -935,6 +1022,21 @@ mod tests {
                 "title-case unparseable path card must not set canUseTools: {args} {result:?}"
             );
             assert_eq!(result.score, 0.0, "args={args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn xml_tool_calling_single_quoted_path_param_card_does_not_open_tools() {
+        for args in ["{'path':'param'}", "{'path':'param',}"] {
+            let response_text = format!(
+                "<tool_call><name>read_file</name><arguments>{args}</arguments></tool_call>"
+            );
+            let llm = MockLlm {
+                response: text_response(&response_text),
+            };
+            let result = probe_xml_tool_calling(&llm).await.unwrap();
+            assert_eq!(result.score, 0.0, "{args} {result:?}");
+            assert_ne!(result.level, CapabilityLevel::Medium, "{args}");
         }
     }
 
