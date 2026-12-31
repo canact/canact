@@ -39,6 +39,8 @@ pub fn advertised_context_from_model_object(model: &Value) -> Option<u32> {
         .iter()
         .copied()
         .find_map(|key| json_positive_u32(model.get(key)))
+        .or_else(|| json_positive_u32(model.pointer("/meta/n_ctx")))
+        .or_else(|| json_positive_u32(model.pointer("/meta/n_ctx_train")))
 }
 
 /// `Some(true)` when `/models` lists image input. Never `Some(false)`.
@@ -312,6 +314,14 @@ mod tests {
             ),
             (r#"{"n_ctx":4096}"#, None),
             (r#"{"n_ctx":4096,"context_window":8192}"#, Some(8192)),
+            (r#"{"meta":{"n_ctx":4096}}"#, Some(4096)),
+            (r#"{"meta":{"n_ctx_train":131072}}"#, Some(131_072)),
+            (r#"{"meta":{"n_ctx":0},"n_ctx_train":8192}"#, Some(8192)),
+            (
+                r#"{"context_window":8192,"meta":{"n_ctx":4096}}"#,
+                Some(8192),
+            ),
+            (r#"{"meta":{"n_ctx":-1,"n_ctx_train":2048}}"#, Some(2048)),
             (r#"{"outputTokenLimit":65536}"#, None),
         ];
         for &(body, want) in cases {

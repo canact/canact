@@ -2078,6 +2078,24 @@ X-Profile-Token = "canact-proxy-sentinel-526"
     }
 
     #[tokio::test]
+    async fn list_models_keeps_llamacpp_nested_meta_n_ctx() {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "data": [{
+                "id": "llama",
+                "meta": { "n_ctx": 4096 }
+            }]
+        }))
+        .expect("json");
+        let base = spawn_http(200, "OK", body);
+        let models = list_models(&base, Some(SECRET)).await.expect("200");
+        assert_eq!(
+            advertised_context_for_model(&models, "llama"),
+            Some(4096),
+            "wiremux 0.12.11 list_models must read meta.n_ctx"
+        );
+    }
+
+    #[tokio::test]
     async fn lookup_host_catalog_skips_show_off_11434() {
         let body = serde_json::to_vec(&serde_json::json!({
             "data": [{ "id": "llama3.2:3b" }]
