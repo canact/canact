@@ -1879,6 +1879,8 @@ pub fn current_grader_version(name: &str) -> u32 {
         // TOOL_NAME with a single-quoted real path
         // {'path': '/tmp/example.txt'} is a call.
         "tool_restraint" => 3,
+        // 2: zero-call details name the offered tool.
+        "parallel_tool_scale" => 2,
         _ => DEFAULT_GRADER_VERSION,
     }
 }
@@ -2017,6 +2019,42 @@ mod tests {
                 .starts_with("Not probed"),
             "{}",
             entry.profile.tool_restraint.details
+        );
+        assert_eq!(entry.profile.tool_calling.details, "kept");
+    }
+
+    #[test]
+    fn parallel_tool_scale_grader_epoch_2_resets_an_epoch_1_row() {
+        let mut cache = ProbeCache::default();
+        let mut profile = CapabilityProfile::unprobed("m", "local");
+        profile.parallel_tool_scale.details =
+            "no tool calls in one response (target 5 unique read_file)".to_owned();
+        profile.parallel_tool_scale.level = CapabilityLevel::Weak;
+        profile.parallel_tool_scale.score = 0.0;
+        profile.tool_calling.details = "kept".to_owned();
+        cache.put(profile).expect("put");
+        let entry = cache.profiles.values_mut().next().expect("row");
+        entry
+            .grader_versions
+            .insert("parallel_tool_scale".to_owned(), 1);
+        entry.profile.parallel_tool_scale.details =
+            "no tool calls in one response (target 5 unique read_file)".to_owned();
+        entry.profile.parallel_tool_scale.level = CapabilityLevel::Weak;
+        entry.profile.parallel_tool_scale.score = 0.0;
+        assert!(cache.migrate_stale_grader_versions());
+        let entry = cache.profiles.values().next().expect("row");
+        assert_eq!(
+            entry.grader_versions.get("parallel_tool_scale").copied(),
+            Some(2)
+        );
+        assert!(
+            entry
+                .profile
+                .parallel_tool_scale
+                .details
+                .starts_with("Not probed"),
+            "{}",
+            entry.profile.parallel_tool_scale.details
         );
         assert_eq!(entry.profile.tool_calling.details, "kept");
     }

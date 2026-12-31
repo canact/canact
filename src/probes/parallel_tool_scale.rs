@@ -152,7 +152,7 @@ pub(crate) async fn probe_parallel_tool_scale_with_opts<C: ProbeClient>(
 
     let details = if unique_count == 0 {
         if calls.is_empty() {
-            "no tool calls in one response (target 5 unique read_file)".to_string()
+            format!("no tool calls in one response (target 5 unique {label})")
         } else {
             format!(
                 "{} tool call(s), 0 unique {label} paths (target 5)",
@@ -263,7 +263,35 @@ mod tests {
         assert_eq!(result.level, CapabilityLevel::Weak);
         assert_eq!(result.score, 0.0);
         assert!(result.details.contains("no tool calls"));
+        assert!(result.details.contains("read_file"));
         assert!(!result.details.contains('['));
+    }
+
+    #[tokio::test]
+    async fn zero_calls_name_the_caller_tool() {
+        let caller = vec![super::tool(
+            "lookup_issue",
+            "Look up an issue by path.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" }
+                },
+                "required": ["path"]
+            }),
+        )];
+        let llm = MockLlm {
+            response: text_response("I would look that up."),
+        };
+        let result = probe_parallel_tool_scale_with(&llm, Some(&caller))
+            .await
+            .expect("caller scale");
+        assert!(
+            result.details.contains("lookup_issue"),
+            "{}",
+            result.details
+        );
+        assert!(!result.details.contains("read_file"), "{}", result.details);
     }
 
     #[tokio::test]
