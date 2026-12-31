@@ -3,7 +3,9 @@
 use std::fmt::Write as _;
 
 use crate::text::replace_control_characters;
-use crate::types::{CORE_DIMENSION_NAMES, CapabilityProfile, ConstraintPlacement, DIMENSION_NAMES};
+use crate::types::{
+    CORE_DIMENSION_NAMES, CapabilityProfile, ConstraintPlacement, DIMENSION_NAMES,
+};
 
 impl CapabilityProfile {
     /// Non-`--json` table printed by `canact probe`.
@@ -23,10 +25,20 @@ impl CapabilityProfile {
             );
         }
         let _ = writeln!(out);
+        let quiet_names = if verbose {
+            Vec::new()
+        } else {
+            crate::types::default_table_dimension_names()
+        };
         let dims: &[&str] = if verbose {
             DIMENSION_NAMES
         } else {
-            CORE_DIMENSION_NAMES
+            assert_eq!(
+                quiet_names.as_slice(),
+                CORE_DIMENSION_NAMES,
+                "default table drifted from CORE_DIMENSION_NAMES"
+            );
+            quiet_names.as_slice()
         };
         for &dim in dims {
             if dim == "one_shot_tool_plan" {
@@ -282,6 +294,12 @@ mod tests {
         let quiet = profile.format_human_table(false);
         assert!(quiet.contains("use --verbose for the rest."), "{quiet}");
         assert!(!quiet.contains("use --verbose for all."), "{quiet}");
+        assert_eq!(quiet.matches("Tool Restraint:").count(), 1, "{quiet}");
+        assert_eq!(verbose.matches("Tool Restraint:").count(), 1, "{verbose}");
+        let vision = quiet.find("Vision:").expect("vision row");
+        let restraint = quiet.find("Tool Restraint:").expect("restraint row");
+        let xml = quiet.find("Xml Tool Calling:").expect("xml row");
+        assert!(vision < restraint && restraint < xml, "{quiet}");
     }
 
     fn unfinished(name: &str) -> ProbeResult {
@@ -416,6 +434,41 @@ mod tests {
         assert!(edit.contains("WholeFile"), "{edit}");
         let tools = line_with_prefix(&table, "Max tools:");
         assert!(tools.ends_with("10"), "{tools}");
+    }
+
+    #[test]
+    fn tool_restraint_row_uses_the_same_status_lines_as_other_rows() {
+        let mut skipped = CapabilityProfile::unprobed("m", "p");
+        skipped.tool_restraint.details =
+            "Skipped: policy suite (use --suite=full or --suite=all)".to_owned();
+        let skip_table = skipped.format_human_table(false);
+        let skip_line = line_with_prefix(&skip_table, "Tool Restraint:");
+        assert!(skip_line.contains("not probed"), "{skip_line}");
+
+        let mut failed = CapabilityProfile::unprobed("m", "p");
+        failed.tool_restraint = unfinished("tool_restraint");
+        let fail_table = failed.format_human_table(false);
+        let fail_line = line_with_prefix(&fail_table, "Tool Restraint:");
+        assert!(fail_line.contains("probe failed"), "{fail_line}");
+        assert!(!fail_line.contains("Weak"), "{fail_line}");
+
+        let mut weak_row = CapabilityProfile::unprobed("m", "p");
+        weak_row.tool_restraint = weak("tool_restraint");
+        let weak_table = weak_row.format_human_table(false);
+        let weak_line = line_with_prefix(&weak_table, "Tool Restraint:");
+        assert!(
+            weak_line.contains("Weak") && weak_line.contains("0.1 / 1.0"),
+            "{weak_line}"
+        );
+
+        let mut strong_row = CapabilityProfile::unprobed("m", "p");
+        strong_row.tool_restraint = completed("tool_restraint");
+        let strong_table = strong_row.format_human_table(false);
+        let strong_line = line_with_prefix(&strong_table, "Tool Restraint:");
+        assert!(
+            strong_line.contains("Strong") && strong_line.contains("1.0 / 1.0"),
+            "{strong_line}"
+        );
     }
 
     #[test]

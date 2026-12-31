@@ -521,19 +521,45 @@ pub const REQUIREMENT_DIMENSION_NAMES: &[&str] = &[
     "tool_selection",
 ];
 
-/// Default human table only. Includes `xml_tool_calling`, omits `tool_selection`.
-/// Not a `ToolRequirements` zip.
+/// Policy names left off the default human table.
+///
+/// Every [`POLICY_DIMENSION_NAMES`] entry is either here or in
+/// [`CORE_DIMENSION_NAMES`]. Diagnostics stay off both lists.
+const DEFAULT_TABLE_OMIT: &[&str] = &[
+    "tool_selection",
+    "streaming_tool_calls",
+    "multi_turn_task_sequencing",
+    "parallel_tool_scale",
+    "context_faithfulness",
+];
+
+/// Default human table, in [`POLICY_DIMENSION_NAMES`] order, minus
+/// the explicit omit list next to this constant.
+///
+/// Includes `xml_tool_calling` and `tool_restraint`. Omits
+/// `tool_selection`, so `tool_restraint` prints between `vision` and
+/// `xml_tool_calling`. Not a `ToolRequirements` zip.
 pub const CORE_DIMENSION_NAMES: &[&str] = &[
     "tool_calling",
-    "xml_tool_calling",
-    "complex_tool_calling",
-    "nested_arguments",
     "json_output",
     "instruction_following",
     "search_replace",
     "unified_diff",
+    "complex_tool_calling",
+    "nested_arguments",
     "vision",
+    "tool_restraint",
+    "xml_tool_calling",
 ];
+
+/// Policy names on the default human table, in policy order.
+pub(crate) fn default_table_dimension_names() -> Vec<&'static str> {
+    POLICY_DIMENSION_NAMES
+        .iter()
+        .copied()
+        .filter(|name| !DEFAULT_TABLE_OMIT.contains(name))
+        .collect()
+}
 
 impl CapabilityProfile {
     /// Minimum of completed tool calling, JSON output, and instruction following.
@@ -1348,6 +1374,47 @@ mod recommended_context_tests {
                 .is_none(),
             "{quiet_env}"
         );
+    }
+}
+
+#[cfg(test)]
+mod default_table_tests {
+    use super::{
+        CORE_DIMENSION_NAMES, DEFAULT_TABLE_OMIT, DIAGNOSTIC_DIMENSION_NAMES,
+        POLICY_DIMENSION_NAMES,
+    };
+
+    #[test]
+    fn default_table_is_the_policy_list_minus_an_explicit_omit() {
+        let expected = super::default_table_dimension_names();
+        assert_eq!(CORE_DIMENSION_NAMES, expected.as_slice());
+        for name in DEFAULT_TABLE_OMIT {
+            assert!(
+                POLICY_DIMENSION_NAMES.contains(name),
+                "{name} is not a policy dimension"
+            );
+            assert!(
+                !CORE_DIMENSION_NAMES.contains(name),
+                "{name} is both shown and omitted"
+            );
+        }
+        for name in DIAGNOSTIC_DIMENSION_NAMES {
+            assert!(
+                !CORE_DIMENSION_NAMES.contains(name),
+                "{name} is a diagnostic and must stay off the default table"
+            );
+        }
+        let vision = expected.iter().position(|name| *name == "vision").unwrap();
+        let restraint = expected
+            .iter()
+            .position(|name| *name == "tool_restraint")
+            .unwrap();
+        let xml = expected
+            .iter()
+            .position(|name| *name == "xml_tool_calling")
+            .unwrap();
+        assert_eq!(restraint, vision + 1);
+        assert_eq!(xml, restraint + 1);
     }
 }
 

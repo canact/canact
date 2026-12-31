@@ -91,8 +91,8 @@ pub struct ProbeRun {
     pub vision: bool,
     /// Catalog advertised context prior for this run, if any.
     pub advertised_context_tokens: Option<u32>,
-    /// Caller tool list for `tool_selection` and `parallel_tool_scale`.
-    /// `None` keeps the builtin probe tools.
+    /// Caller tool list for `tool_selection`, `tool_restraint`, and
+    /// `parallel_tool_scale`. `None` keeps the builtin probe tools.
     pub tools: Option<Vec<ProbeTool>>,
 }
 
@@ -248,7 +248,8 @@ impl<C: ProbeClient> ProbeRunner<C> {
         }
     }
 
-    /// Use this caller tool list for `tool_selection` and `parallel_tool_scale`.
+    /// Use this caller tool list for `tool_selection`, `tool_restraint`,
+    /// and `parallel_tool_scale`.
     pub fn with_tools(self, tools: Vec<ProbeTool>) -> Self {
         Self {
             client: self.client,
@@ -351,7 +352,7 @@ impl<C: ProbeClient> ProbeRunner<C> {
         let tool_restraint_fut = Self::gated(
             &sem,
             &stop,
-            probes::probe_tool_restraint_opts(&self.client, opts),
+            run_tool_restraint(&self.client, caller_tools, opts),
         );
         let streaming_fut = Self::gated(
             &sem,
@@ -736,6 +737,17 @@ impl<C: ProbeClient> ProbeRunner<C> {
         } else {
             Self::gated(sem, stop, fut).await
         }
+    }
+}
+
+async fn run_tool_restraint<C: ProbeClient>(
+    client: &C,
+    tools: Option<&[ProbeTool]>,
+    opts: probes::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
+    match tools {
+        None => probes::probe_tool_restraint_opts(client, opts).await,
+        Some(list) => probes::probe_tool_restraint_with_opts(client, Some(list), opts).await,
     }
 }
 
@@ -1748,6 +1760,65 @@ mod probe_runner_loss_tests {
         for rec in lookups {
             assert_eq!(rec.request.cache, None);
             assert!(rec.request.messages.iter().all(|msg| !msg.cache_breakpoint));
+        }
+        assert_caller_tool_offers(&recorded);
+    }
+
+    /// User text for probes that must send [`ProbeRunner::with_tools`].
+    /// Builtin tool probes stay on their own offer.
+    ///
+    /// Restraint matches the whole question. JSON output contains the
+    /// same sentence inside a longer prompt and must not count.
+    const CALLER_TOOL_REQUESTS: &[&str] = &[
+        "SINGLE BEST tool",
+        "Read ALL FIVE of these files",
+    ];
+
+    fn assert_caller_tool_offers(recorded: &[Recorded]) {
+        for marker in CALLER_TOOL_REQUESTS {
+            let hits: Vec<_> = recorded
+                .iter()
+                .filter(|rec| message_text(&rec.request).contains(marker))
+                .collect();
+            assert!(!hits.is_empty(), "{marker}");
+            for rec in hits {
+                let names: Vec<_> = rec
+                    .request
+                    .tools
+                    .iter()
+                    .map(|tool| tool.name.as_str())
+                    .collect();
+                assert_eq!(names, ["lookup_issue"], "{marker} {names:?}");
+            }
+        }
+        let restraint: Vec<_> = recorded
+            .iter()
+            .filter(|rec| message_text(&rec.request).trim() == "What is the capital of France?")
+            .collect();
+        assert_eq!(restraint.len(), 1, "restraint request");
+        let names: Vec<_> = restraint[0]
+            .request
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert_eq!(names, ["lookup_issue"], "{names:?}");
+        let builtins: Vec<_> = recorded
+            .iter()
+            .filter(|rec| {
+                message_text(&rec.request)
+                    .contains("Immediately call the read_file tool with path /tmp/test.txt")
+            })
+            .collect();
+        assert!(!builtins.is_empty(), "builtin read_file prompt");
+        for rec in builtins {
+            let names: Vec<_> = rec
+                .request
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect();
+            assert_eq!(names, ["read_file"], "{names:?}");
         }
     }
 

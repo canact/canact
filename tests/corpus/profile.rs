@@ -109,6 +109,7 @@ fn requirement_dimension_names_are_first_nine() {
 fn core_dimension_names_are_not_the_requirement_zip() {
     assert_ne!(CORE_DIMENSION_NAMES, &DIMENSION_NAMES[..9]);
     assert!(CORE_DIMENSION_NAMES.contains(&"xml_tool_calling"));
+    assert!(CORE_DIMENSION_NAMES.contains(&"tool_restraint"));
     assert!(!CORE_DIMENSION_NAMES.contains(&"tool_selection"));
 }
 

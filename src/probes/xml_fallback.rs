@@ -371,6 +371,18 @@ fn parse_xml_tool_block(text: &str) -> Option<(String, serde_json::Value)> {
     best_real.or(first)
 }
 
+/// Name from a real `<tool_call>` block.
+///
+/// `None` for prose and for a format-card echo. Restraint uses this
+/// so a text-only XML call is the same kind of call as a native one.
+pub(crate) fn xml_invoked_tool_name(text: &str) -> Option<String> {
+    let (name, args) = parse_xml_tool_block(text)?;
+    if name.trim().is_empty() || is_xml_format_card_echo(&name, &args) {
+        return None;
+    }
+    Some(name)
+}
+
 fn parse_xml_arguments(args_str: &str) -> Option<serde_json::Value> {
     let trimmed = args_str.trim();
     if let Ok(args) = serde_json::from_str::<serde_json::Value>(trimmed) {
