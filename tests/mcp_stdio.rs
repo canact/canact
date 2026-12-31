@@ -140,6 +140,11 @@ fn mcp_probe_model_returns_host_policy_from_cache() {
         .expect("desc");
     assert_eq!(name, "probe_model");
     assert!(desc.contains("host-policy"), "{desc}");
+    assert!(desc.contains("maxTools"), "{desc}");
+    assert!(
+        !desc.contains("max_tools"),
+        "stdio tools/list must name the JSON card key: {desc}"
+    );
     assert!(
         desc.contains("Not TTFT"),
         "must steal the name without stealing TTFT semantics: {desc}"
