@@ -318,6 +318,9 @@ fn argument_span_has_asked_path(span: &str) -> bool {
 
 /// Unparseable `{'param':'value'}` (and extra-key siblings) is the card.
 fn xml_arguments_text_is_format_card(args: &str) -> bool {
+    if let Some(parsed) = json_with_single_quotes_normalized(args) {
+        return is_xml_format_card_echo("read_file", &parsed);
+    }
     let t = args.trim();
     let lower = xml_visible_card_token(t).to_ascii_lowercase();
     if !((lower.contains("param") || lower.contains("path")) && lower.contains("value")) {
@@ -1019,6 +1022,21 @@ mod tests {
                 "title-case unparseable path card must not set canUseTools: {args} {result:?}"
             );
             assert_eq!(result.score, 0.0, "args={args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn xml_tool_calling_single_quoted_path_param_card_does_not_open_tools() {
+        for args in ["{'path':'param'}", "{'path':'param',}"] {
+            let response_text = format!(
+                "<tool_call><name>read_file</name><arguments>{args}</arguments></tool_call>"
+            );
+            let llm = MockLlm {
+                response: text_response(&response_text),
+            };
+            let result = probe_xml_tool_calling(&llm).await.unwrap();
+            assert_eq!(result.score, 0.0, "{args} {result:?}");
+            assert_ne!(result.level, CapabilityLevel::Medium, "{args}");
         }
     }
 

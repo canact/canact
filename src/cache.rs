@@ -1881,6 +1881,9 @@ pub fn current_grader_version(name: &str) -> u32 {
         // TOOL_NAME with a single-quoted real path
         // {'path': '/tmp/example.txt'} is a call.
         "tool_restraint" => 3,
+        // 2: a single-quoted {'path':'param'} card, including a
+        // trailing comma, is an echo. It does not open tools.
+        "xml_tool_calling" => 2,
         // 2: zero-call details name the offered tool.
         "parallel_tool_scale" => 2,
         _ => DEFAULT_GRADER_VERSION,
