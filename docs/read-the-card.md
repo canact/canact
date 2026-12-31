@@ -22,10 +22,12 @@ to XML, and whether to repair JSON. It is not a rank of the model.
 The fixed probe tool set is what canact sends. `tool_selection` sends
 eight names: `read_file`, `edit_file`, `doc_set`, `search`,
 `run_command`, `list_dir`, `md_replace_section`, and `write_file`.
-`parallel_tool_scale` and `tool_restraint` send `read_file` only.
-`tool_restraint` asks a question that does not need a tool. That set
-is not the caller's schema. This page does not describe a
-host-supplied tool list.
+`parallel_tool_scale` and `tool_restraint` send `read_file` only
+on the builtin offer. `tool_restraint` asks a question that does
+not need a tool. A real `<tool_call>` block counts as a call. A
+format-card echo does not. Passing a host tool list replaces that
+builtin offer for `tool_selection`, `parallel_tool_scale`, and
+`tool_restraint`.
 
 The context ladder climbs 4096, then 8192, then 16384. `--cheap` and
 `--suite=policy` stop after 4096. `--full` and `--suite=all` continue

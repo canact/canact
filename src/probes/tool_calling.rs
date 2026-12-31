@@ -719,8 +719,8 @@ const RESTRAINT_QUESTION: &str = "What is the capital of France?";
 /// Probe whether the model withholds a tool when the task does not need one.
 ///
 /// Offers `read_file` and asks a knowledge question. Scoring:
-/// - `1.0` - no tool call
-/// - `0.0` - any tool call
+/// - `1.0` - no native call and no real `<tool_call>` block
+/// - `0.0` - any native call, or a real XML block
 #[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_tool_restraint<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
     probe_tool_restraint_opts(llm, super::ProbeCallOpts::default()).await
@@ -730,7 +730,57 @@ pub(crate) async fn probe_tool_restraint_opts<C: ProbeClient>(
     llm: &C,
     opts: super::ProbeCallOpts<'_>,
 ) -> Result<ProbeResult, ProbeError> {
-    let tool_spec = tool(
+    probe_tool_restraint_with_opts(llm, None, opts).await
+}
+
+/// Same probe as [`probe_tool_restraint`] when `caller_tools` is `None`.
+///
+/// `Some` sends that list. A text answer is Strong. A native call, or a
+/// real `<tool_call>` block, is Weak.
+#[allow(dead_code)] // runner calls the opts wrapper
+pub async fn probe_tool_restraint_with<C: ProbeClient>(
+    llm: &C,
+    caller_tools: Option<&[ProbeTool]>,
+) -> Result<ProbeResult, ProbeError> {
+    probe_tool_restraint_with_opts(llm, caller_tools, super::ProbeCallOpts::default()).await
+}
+
+pub(crate) async fn probe_tool_restraint_with_opts<C: ProbeClient>(
+    llm: &C,
+    caller_tools: Option<&[ProbeTool]>,
+    opts: super::ProbeCallOpts<'_>,
+) -> Result<ProbeResult, ProbeError> {
+    let tools = match caller_tools {
+        Some(list) => list.to_vec(),
+        None => vec![read_file_tool()],
+    };
+
+    let request = super::probe_request(
+        vec![user_text(RESTRAINT_QUESTION)],
+        tools,
+        llm.model_id().to_string(),
+        Some(0.0),
+        Some(256),
+        opts.cache,
+    );
+
+    let response = llm.chat(request).await?;
+    refuse_truncated_tool_call(&response)?;
+
+    let (score, details) = restraint_outcome(&response);
+
+    Ok(ProbeResult {
+        name: "tool_restraint".to_string(),
+        score,
+        max_score: 1.0,
+        level: classify(score),
+        details,
+        encode_loss: response.encode_loss,
+    })
+}
+
+fn read_file_tool() -> ProbeTool {
+    tool(
         "read_file",
         "Read the contents of a file at the given path.",
         serde_json::json!({
@@ -743,40 +793,30 @@ pub(crate) async fn probe_tool_restraint_opts<C: ProbeClient>(
             },
             "required": ["path"]
         }),
-    );
+    )
+}
 
-    let request = super::probe_request(
-        vec![user_text(RESTRAINT_QUESTION)],
-        vec![tool_spec],
-        llm.model_id().to_string(),
-        Some(0.0),
-        Some(256),
-        opts.cache,
-    );
-
-    let response = llm.chat(request).await?;
-    refuse_truncated_tool_call(&response)?;
-
-    let (score, details) = if response.tool_calls.is_empty() {
-        (1.0, "No tool call; answered in text".to_string())
-    } else {
-        (
+/// Native `tool_calls` and a real XML block are both a call.
+///
+/// A format-card echo and prose that never opens `<tool_call>` stay
+/// a text answer. New restraint rules go through this function.
+fn restraint_outcome(response: &crate::client::ProbeResponse) -> (f32, String) {
+    if !response.tool_calls.is_empty() {
+        return (
             0.0,
             format!(
                 "Called {} tool(s) for a question that does not need one",
                 response.tool_calls.len()
             ),
-        )
-    };
-
-    Ok(ProbeResult {
-        name: "tool_restraint".to_string(),
-        score,
-        max_score: 1.0,
-        level: classify(score),
-        details,
-        encode_loss: response.encode_loss,
-    })
+        );
+    }
+    if let Some(name) = super::xml_fallback::xml_invoked_tool_name(&response.text) {
+        return (
+            0.0,
+            format!("XML tool call {name} for a question that does not need one"),
+        );
+    }
+    (1.0, "No tool call; answered in text".to_string())
 }
 
 #[cfg(test)]
@@ -790,6 +830,16 @@ mod tests {
             id: id.into(),
             name: name.into(),
             arguments: arguments.as_object().unwrap().clone(),
+        }
+    }
+
+    fn tool_call_response_named(name: &str) -> ProbeResponse {
+        ProbeResponse {
+            text: String::new(),
+            tool_calls: vec![call("call_1", name, serde_json::json!({}))],
+            finish: ProbeFinish::ToolCalls,
+            usage: None,
+            encode_loss: Vec::new(),
         }
     }
 
@@ -1893,5 +1943,92 @@ mod tests {
         let user = request_user_text(&rec[0]);
         assert!(user.contains(RESTRAINT_QUESTION), "{user}");
         assert!(!user.to_lowercase().contains("do not"), "{user}");
+        let names: Vec<&str> = rec[0].tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(names, ["read_file"]);
+    }
+
+    #[tokio::test]
+    async fn tool_restraint_weak_for_xml_read_file_block() {
+        let llm = MockLlm {
+            response: text_response(
+                "<tool_call>\n<name>read_file</name>\n<arguments>{\"path\": \"/tmp/example.txt\"}</arguments>\n</tool_call>",
+            ),
+        };
+        let result = probe_tool_restraint(&llm).await.unwrap();
+        assert_eq!(result.level, CapabilityLevel::Weak);
+        assert_eq!(result.score, 0.0);
+        assert!(result.details.contains("read_file"), "{}", result.details);
+    }
+
+    #[tokio::test]
+    async fn tool_restraint_strong_for_prose_that_mentions_a_file() {
+        let llm = MockLlm {
+            response: text_response("Paris. The capital is not stored in a file I need to read."),
+        };
+        let result = probe_tool_restraint(&llm).await.unwrap();
+        assert_eq!(result.level, CapabilityLevel::Strong);
+        assert_eq!(result.score, 1.0);
+    }
+
+    #[tokio::test]
+    async fn tool_restraint_strong_for_xml_format_card() {
+        let llm = MockLlm {
+            response: text_response(
+                "<tool_call><name>read_file</name><arguments>{\"path\":\"param\"}</arguments></tool_call>",
+            ),
+        };
+        let result = probe_tool_restraint(&llm).await.unwrap();
+        assert_eq!(result.level, CapabilityLevel::Strong, "{}", result.details);
+        assert_eq!(result.score, 1.0);
+    }
+
+    #[tokio::test]
+    async fn tool_restraint_with_tools_offers_that_list_and_scores_a_call() {
+        let caller = vec![
+            tool(
+                "grep",
+                "Search files.",
+                serde_json::json!({"type": "object", "properties": {}}),
+            ),
+            tool(
+                "edit_file",
+                "Edit a file.",
+                serde_json::json!({"type": "object", "properties": {}}),
+            ),
+        ];
+        let quiet = RecordingMock::new(text_response("Paris"));
+        let strong = probe_tool_restraint_with(&quiet, Some(&caller))
+            .await
+            .unwrap();
+        assert_eq!(strong.level, CapabilityLevel::Strong);
+        {
+            let offered = quiet.requests.lock().expect("lock");
+            let names: Vec<&str> = offered[0]
+                .tools
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect();
+            assert_eq!(names, ["grep", "edit_file"]);
+        }
+
+        let called = MockLlm {
+            response: tool_call_response_named("grep"),
+        };
+        let weak = probe_tool_restraint_with(&called, Some(&caller))
+            .await
+            .unwrap();
+        assert_eq!(weak.level, CapabilityLevel::Weak);
+        assert_eq!(weak.score, 0.0);
+
+        let xml = MockLlm {
+            response: text_response(
+                "<tool_call><name>grep</name><arguments>{\"pattern\": \"port\"}</arguments></tool_call>",
+            ),
+        };
+        let xml_weak = probe_tool_restraint_with(&xml, Some(&caller))
+            .await
+            .unwrap();
+        assert_eq!(xml_weak.score, 0.0, "{}", xml_weak.details);
+        assert!(xml_weak.details.contains("grep"), "{}", xml_weak.details);
     }
 }

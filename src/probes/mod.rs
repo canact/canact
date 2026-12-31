@@ -72,7 +72,8 @@ pub(crate) use system_message_adherence::probe_system_message_adherence_opts;
 pub(crate) use token_efficiency::probe_token_efficiency_opts;
 pub(crate) use tool_calling::{
     probe_complex_tool_calling_opts, probe_nested_arguments_opts, probe_tool_calling_opts,
-    probe_tool_restraint_opts, probe_tool_selection_opts, probe_tool_selection_with_opts,
+    probe_tool_restraint_opts, probe_tool_restraint_with_opts, probe_tool_selection_opts,
+    probe_tool_selection_with_opts,
 };
 pub(crate) use vision::probe_vision_opts;
 pub(crate) use xml_fallback::probe_xml_tool_calling_opts;
