@@ -40,7 +40,7 @@ fn usable_read_path(arguments: &serde_json::Map<String, serde_json::Value>) -> O
 /// - `0.4` - 2 calls
 /// - `0.2` - 1 call
 /// - `0.1` - named `read_file` but no usable path
-/// - `0.0` - no tool calls
+/// - `0.0` - no call whose name is in the offer. Other names do not count.
 #[allow(dead_code)] // runner calls the opts wrapper
 pub async fn probe_parallel_tool_scale<C: ProbeClient>(llm: &C) -> Result<ProbeResult, ProbeError> {
     probe_parallel_tool_scale_opts(llm, super::ProbeCallOpts::default()).await
@@ -435,6 +435,21 @@ mod tests {
             })
             .collect();
         multi_tool_call_response(made)
+    }
+
+    #[tokio::test]
+    async fn off_offer_calls_score_zero() {
+        let llm = MockLlm {
+            response: calls_named("shell", 5),
+        };
+        let result = probe_parallel_tool_scale(&llm).await.unwrap();
+        assert_eq!(result.score, 0.0);
+        assert!(result.details.contains("tool call"), "{}", result.details);
+        assert!(
+            !result.details.contains("no tool calls"),
+            "{}",
+            result.details
+        );
     }
 
     #[tokio::test]
