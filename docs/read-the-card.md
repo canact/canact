@@ -120,7 +120,7 @@ A snippet that constructs `OpenAiCompatClient` needs features
 local Ollama. Do not put a raw key in the source.
 
 ```toml
-canact = { version = "0.13", default-features = false, features = ["runtime", "openai"] }
+canact = { version = "0.14", default-features = false, features = ["runtime", "openai"] }
 ```
 
 ```rust
