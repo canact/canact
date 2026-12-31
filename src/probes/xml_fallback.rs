@@ -410,15 +410,27 @@ pub(crate) fn xml_first_non_card_tool_name(text: &str) -> Option<String> {
     None
 }
 
-/// A closed block whose arguments did not parse, when the name is
-/// still a call. Parsed blocks, including format cards, stay with
-/// [`xml_invoked_tool_name`].
+/// A closed block that is still a call when arguments did not parse
+/// as JSON. Single quotes are normalized first. A card, including
+/// `TOOL_NAME` with no real path, is not a call. Parsed blocks stay
+/// with [`xml_invoked_tool_name`].
 fn unparsed_non_card_name(block: &str) -> Option<String> {
     let name = extract_xml_element_simple(block, "name")?.trim();
-    if name.is_empty() || name == "TOOL_NAME" {
+    if name.is_empty() {
         return None;
     }
-    match extract_xml_element_simple(block, "arguments") {
+    let args_str = extract_xml_element_simple(block, "arguments");
+    if let Some(args) = args_str.and_then(json_with_single_quotes_normalized) {
+        return if is_xml_format_card_echo(name, &args) {
+            None
+        } else {
+            Some(name.to_string())
+        };
+    }
+    if name == "TOOL_NAME" {
+        return None;
+    }
+    match args_str {
         Some(args_str)
             if parse_xml_arguments(args_str).is_some()
                 || xml_arguments_text_is_format_card(args_str) =>
@@ -427,6 +439,12 @@ fn unparsed_non_card_name(block: &str) -> Option<String> {
         }
         _ => Some(name.to_string()),
     }
+}
+
+/// `{'path':'param'}` is JSON once each `'` is a `"`.
+fn json_with_single_quotes_normalized(args_str: &str) -> Option<serde_json::Value> {
+    let normalized = args_str.trim().replace('\'', "\"");
+    serde_json::from_str(&normalized).ok()
 }
 
 fn parse_xml_arguments(args_str: &str) -> Option<serde_json::Value> {

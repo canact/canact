@@ -1765,10 +1765,12 @@ fn key_knobs_match_suite(
 /// `greet.rs` file section. Epoch 3 uses the same comment strip as
 /// search_replace. A cached score from an older epoch is probed again.
 /// `tool_restraint` 3 counts a later `<tool_call>` after a format
-/// card, and a finished XML call when finish is Length. Epoch 2
-/// counted one real block, but a leading card hid a later call.
-/// Epoch 1 looked only at native `tool_calls`. A text answer and a
-/// lone format-card echo stay Strong.
+/// card, and a finished XML call when finish is Length. A
+/// single-quoted card `{'path':'param'}` is not a call. `TOOL_NAME`
+/// with a single-quoted real path `{'path': '/tmp/example.txt'}` is
+/// a call. Epoch 2 counted one real block, but a leading card hid a
+/// later call. Epoch 1 looked only at native `tool_calls`. A text
+/// answer and a lone format-card echo stay Strong.
 pub fn current_grader_version(name: &str) -> u32 {
     match name {
         "max_tokens_compliance" => 2,
@@ -1870,9 +1872,12 @@ pub fn current_grader_version(name: &str) -> u32 {
         "nested_arguments" => 2,
         // 2: a real `<tool_call>` block is a call. Epoch 1 ignored
         // that block, so an XML fallback looked restrained.
-        // 3: a leading format card does not hide a later closed
-        // tool_call. Length plus a finished XML call is Weak. A name
-        // that was not offered stays Weak.
+        // 3: a leading format
+        // card does not hide a later closed tool_call. Length plus a
+        // finished XML call is Weak. A name that was not offered stays
+        // Weak. A single-quoted card {'path':'param'} is not a call.
+        // TOOL_NAME with a single-quoted real path
+        // {'path': '/tmp/example.txt'} is a call.
         "tool_restraint" => 3,
         _ => DEFAULT_GRADER_VERSION,
     }

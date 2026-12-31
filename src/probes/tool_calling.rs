@@ -2002,6 +2002,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tool_restraint_strong_for_single_quoted_path_param_card() {
+        let llm = MockLlm {
+            response: text_response(
+                "<tool_call><name>read_file</name><arguments>{'path':'param'}</arguments></tool_call>",
+            ),
+        };
+        let result = probe_tool_restraint(&llm).await.unwrap();
+        assert_eq!(result.level, CapabilityLevel::Strong, "{}", result.details);
+        assert_eq!(result.score, 1.0);
+    }
+
+    #[tokio::test]
+    async fn tool_restraint_weak_for_single_quoted_tool_name_real_path() {
+        let llm = MockLlm {
+            response: text_response(
+                "<tool_call><name>TOOL_NAME</name><arguments>{'path': '/tmp/example.txt'}</arguments></tool_call>",
+            ),
+        };
+        let result = probe_tool_restraint(&llm).await.unwrap();
+        assert_eq!(result.level, CapabilityLevel::Weak, "{}", result.details);
+        assert_eq!(result.score, 0.0);
+        assert!(result.details.contains("TOOL_NAME"), "{}", result.details);
+    }
+
+    #[tokio::test]
     async fn tool_restraint_weak_for_format_card_then_grep() {
         let llm = MockLlm {
             response: text_response(
