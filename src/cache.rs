@@ -1772,6 +1772,9 @@ fn key_knobs_match_suite(
 /// a call. Epoch 2 counted one real block, but a leading card hid a
 /// later call. Epoch 1 looked only at native `tool_calls`. A text
 /// answer and a lone format-card echo stay Strong.
+/// `tool_calling` 2 is the minimum of three identical draws. Epoch 1
+/// stored the single draw, so one Strong reply hid a later text-only
+/// draw.
 pub fn current_grader_version(name: &str) -> u32 {
     match name {
         "max_tokens_compliance" => 2,
@@ -1871,6 +1874,9 @@ pub fn current_grader_version(name: &str) -> u32 {
         // 2: an edits array with no valid edit is Weak. Epoch 1 scored
         // that array Medium, which turned nested tool args on.
         "nested_arguments" => 2,
+        // 2: three identical draws. The stored score is the minimum
+        // of the draws that finished. Epoch 1 stored one draw.
+        "tool_calling" => 2,
         // 2: a real `<tool_call>` block is a call. Epoch 1 ignored
         // that block, so an XML fallback looked restrained.
         // 3: a leading format
@@ -1994,6 +2000,32 @@ mod tests {
             entry.profile.code_syntax.details
         );
         assert_eq!(entry.profile.search_replace.details, "kept");
+    }
+
+    #[test]
+    fn tool_calling_grader_epoch_2_resets_an_epoch_1_row() {
+        let mut cache = ProbeCache::default();
+        let mut profile = CapabilityProfile::unprobed("m", "local");
+        profile.tool_calling.details = "Valid tool call with correct name and arguments".to_owned();
+        profile.tool_calling.level = CapabilityLevel::Strong;
+        profile.tool_calling.score = 1.0;
+        profile.json_output.details = "kept".to_owned();
+        cache.put(profile).expect("put");
+        let entry = cache.profiles.values_mut().next().expect("row");
+        entry.grader_versions.insert("tool_calling".to_owned(), 1);
+        entry.profile.tool_calling.details =
+            "Valid tool call with correct name and arguments".to_owned();
+        entry.profile.tool_calling.level = CapabilityLevel::Strong;
+        entry.profile.tool_calling.score = 1.0;
+        assert!(cache.migrate_stale_grader_versions());
+        let entry = cache.profiles.values().next().expect("row");
+        assert_eq!(entry.grader_versions.get("tool_calling").copied(), Some(2));
+        assert!(
+            entry.profile.tool_calling.details.starts_with("Not probed"),
+            "{}",
+            entry.profile.tool_calling.details
+        );
+        assert_eq!(entry.profile.json_output.details, "kept");
     }
 
     #[test]

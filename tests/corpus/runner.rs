@@ -936,7 +936,7 @@ async fn supports_tools_false_does_not_skip_tool_probes() {
     );
     assert_eq!(
         profile.tool_calling.details,
-        "Valid tool call with correct name and arguments"
+        "3 of 3 draws passed. Valid tool call with correct name and arguments"
     );
     assert_ne!(
         profile.tool_calling.details, VISION_SKIP_NOT_REQUESTED,

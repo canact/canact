@@ -16,10 +16,17 @@ const FORCEFUL_EDIT_FILE: &str = "Immediately call the edit_file tool. Do not de
                  1. Replace \"Hello\" with \"Hi\"\n\
                  2. Replace \"World\" with \"Earth\"";
 
+/// How many identical `tool_calling` draws. Other probes stay one shot.
+const TOOL_CALLING_DRAWS: usize = 3;
+
 /// Probe whether the model can produce proper native tool calls.
 ///
-/// Sends a request with a `read_file` tool spec and asks the model to use it.
-/// Scoring:
+/// Sends the same `read_file` request three times. The stored score is
+/// the minimum of the draws that finished. A transport error before any
+/// draw finishes is that error. A later transport error does not lower
+/// the score and does not drop the finished draws.
+///
+/// Per draw:
 /// - `1.0` - valid tool call with the correct name and `path` as a string
 /// - `0.5` - tool call present but wrong name, missing `path`, or `path` not a string
 /// - `0.0` - text-only response, or every call name is empty, whitespace,
@@ -57,21 +64,63 @@ pub(crate) async fn probe_tool_calling_opts<C: ProbeClient>(
         opts.cache,
     );
 
-    let response = llm.chat(request).await?;
-    refuse_truncated_tool_call(&response)?;
+    let mut finished = Vec::with_capacity(TOOL_CALLING_DRAWS);
+    for _ in 0..TOOL_CALLING_DRAWS {
+        let response = match llm.chat(request.clone()).await {
+            Ok(response) => response,
+            Err(err) => {
+                if finished.is_empty() {
+                    return Err(err);
+                }
+                continue;
+            }
+        };
+        if let Err(err) = refuse_truncated_tool_call(&response) {
+            if finished.is_empty() {
+                return Err(err);
+            }
+            continue;
+        }
+        let (score, details) = score_read_file_calls(&response.tool_calls);
+        if let Err(err) = refuse_truncated_incomplete_text(response.finish, score, &response.text) {
+            if finished.is_empty() {
+                return Err(err);
+            }
+            continue;
+        }
+        finished.push(FinishedDraw {
+            score,
+            details,
+            encode_loss: response.encode_loss,
+        });
+    }
 
-    let (score, details) = score_read_file_calls(&response.tool_calls);
-
-    refuse_truncated_incomplete_text(response.finish, score, &response.text)?;
+    let passed = finished.iter().filter(|draw| draw.score >= 1.0).count();
+    let worst = finished
+        .iter()
+        .min_by(|left, right| {
+            left.score
+                .partial_cmp(&right.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .expect("a finished draw");
     Ok(ProbeResult {
         name: "tool_calling".to_string(),
-        score,
+        score: worst.score,
         max_score: 1.0,
-        level: classify(score),
-        details,
-
-        encode_loss: response.encode_loss,
+        level: classify(worst.score),
+        details: format!(
+            "{passed} of {TOOL_CALLING_DRAWS} draws passed. {}",
+            worst.details
+        ),
+        encode_loss: worst.encode_loss.clone(),
     })
+}
+
+struct FinishedDraw {
+    score: f32,
+    details: String,
+    encode_loss: Vec<String>,
 }
 
 fn score_read_file_calls(calls: &[ProbeToolCall]) -> (f32, String) {
@@ -863,6 +912,66 @@ mod tests {
         }
     }
 
+    enum Script {
+        Ok(ProbeResponse),
+        Err(&'static str),
+    }
+
+    struct ScriptedMock {
+        steps: std::sync::Mutex<std::collections::VecDeque<Script>>,
+        chats: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ScriptedMock {
+        fn new(steps: Vec<Script>) -> Self {
+            Self {
+                steps: std::sync::Mutex::new(std::collections::VecDeque::from(steps)),
+                chats: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn chats(&self) -> usize {
+            self.chats.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl crate::client::ProbeClient for ScriptedMock {
+        fn chat(
+            &self,
+            _req: crate::client::ProbeRequest,
+        ) -> impl std::future::Future<Output = Result<ProbeResponse, ProbeError>> + Send {
+            self.chats.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let step = self
+                .steps
+                .lock()
+                .expect("script lock")
+                .pop_front()
+                .expect("scripted step");
+            async move {
+                match step {
+                    Script::Ok(response) => Ok(response),
+                    Script::Err(message) => Err(ProbeError::Transient(message.to_string())),
+                }
+            }
+        }
+
+        fn stream_chat(
+            &self,
+            _req: crate::client::ProbeRequest,
+        ) -> impl futures::Stream<Item = Result<crate::client::ProbeStreamChunk, ProbeError>> + Send
+        {
+            futures::stream::empty()
+        }
+
+        fn model_id(&self) -> &str {
+            "test-model"
+        }
+
+        fn provider(&self) -> &str {
+            "test-provider"
+        }
+    }
+
     fn assert_forceful(prompt: &str) {
         assert!(
             prompt.contains("Immediately call"),
@@ -879,8 +988,10 @@ mod tests {
         let llm = RecordingMock::new(tool_call_response());
         let _ = probe_tool_calling(&llm).await.unwrap();
         let rec = llm.requests.lock().expect("lock");
-        assert_eq!(rec.len(), 1);
+        assert_eq!(rec.len(), 3);
         let user = request_user_text(&rec[0]);
+        assert_eq!(request_user_text(&rec[1]), user);
+        assert_eq!(request_user_text(&rec[2]), user);
         assert!(
             user.contains("Immediately call"),
             "live request must be forceful: {user}"
@@ -916,6 +1027,68 @@ mod tests {
         let result = probe_tool_calling(&llm).await.unwrap();
         assert_eq!(result.level, CapabilityLevel::Strong);
         assert_eq!(result.score, 1.0);
+        assert!(
+            result.details.contains("3 of 3 draws passed"),
+            "{}",
+            result.details
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_calling_text_after_a_valid_call_is_not_strong() {
+        let llm = ScriptedMock::new(vec![
+            Script::Ok(tool_call_response()),
+            Script::Ok(text_response("I would read the file.")),
+            Script::Ok(text_response("Paris")),
+        ]);
+        let result = probe_tool_calling(&llm).await.unwrap();
+        assert_ne!(result.level, CapabilityLevel::Strong);
+        assert_eq!(result.score, 0.0);
+        assert_eq!(result.level, CapabilityLevel::Weak);
+        assert!(
+            result.details.contains("1 of 3 draws passed"),
+            "{}",
+            result.details
+        );
+        assert_eq!(llm.chats(), 3);
+    }
+
+    #[tokio::test]
+    async fn tool_calling_transport_error_before_a_draw_is_that_error() {
+        let llm = ScriptedMock::new(vec![
+            Script::Err("connection reset"),
+            Script::Ok(tool_call_response()),
+            Script::Ok(tool_call_response()),
+        ]);
+        let err = probe_tool_calling(&llm).await.expect_err("first draw");
+        assert!(
+            matches!(err, ProbeError::Transient(ref msg) if msg.contains("connection reset")),
+            "{err:?}"
+        );
+        assert_eq!(llm.chats(), 1);
+    }
+
+    #[tokio::test]
+    async fn tool_calling_transport_error_keeps_finished_draws() {
+        let llm = ScriptedMock::new(vec![
+            Script::Ok(tool_call_response()),
+            Script::Err("connection reset"),
+            Script::Ok(tool_call_response()),
+        ]);
+        let result = probe_tool_calling(&llm).await.unwrap();
+        assert_eq!(result.level, CapabilityLevel::Strong);
+        assert_eq!(result.score, 1.0);
+        assert!(
+            result.details.contains("2 of 3 draws passed"),
+            "{}",
+            result.details
+        );
+        assert!(
+            !result.details.contains("connection reset"),
+            "{}",
+            result.details
+        );
+        assert_eq!(llm.chats(), 3);
     }
 
     #[tokio::test]
