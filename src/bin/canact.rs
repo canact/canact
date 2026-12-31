@@ -300,7 +300,7 @@ async fn run_proxy(args: ProxyArgs) -> Result<(), u8> {
             return Err(1);
         }
     };
-    let probed = probe_wiremux_profile(&args.profile, &profile).await?;
+    let probed = probe_wiremux_profile(&profile.id, &profile).await?;
     eprint!("{}", format_proxy_card(&probed));
     let _ = io::stderr().flush();
     if !proxy_tools_ok(&probed) {
