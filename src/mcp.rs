@@ -128,7 +128,7 @@ fn tools_list() -> Value {
     json!({
         "tools": [{
             "name": "probe_model",
-            "description": "Probe a model and return canact host-policy JSON (max_tools, edit ladder, XML/JSON repair, measured context). Not TTFT or latency.",
+            "description": "Probe a model and return canact host-policy JSON (maxTools, edit ladder, XML/JSON repair, measured context). Not TTFT or latency.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -147,8 +147,12 @@ fn tools_list() -> Value {
                         "type": "boolean",
                         "description": "true runs vision; false skips it. Omit to use the host catalog."
                     },
-                    "force": { "type": "boolean" },
-                    "advertised_context": { "type": "integer", "minimum": 1 },
+                    "force": { "type": "boolean", "description": "Ignore cache" },
+                    "advertised_context": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Catalog prior: advertised context window in tokens"
+                    },
                     "tools": {
                         "type": "array",
                         "description": "Caller tools. Each item has name, description, and parameters. Omit for builtin probe tools.",
@@ -2150,6 +2154,27 @@ mod tests {
         assert!(!err.contains("connection"), "{err}");
         assert!(!err.contains("os error"), "{err}");
         assert!(!err.contains("set --api-key"), "{err}");
+    }
+
+    #[test]
+    fn tools_list_names_json_card_keys_and_describes_force() {
+        let listed = tools_list();
+        let tool = &listed["tools"][0];
+        let desc = tool["description"].as_str().expect("desc");
+        assert!(desc.contains("maxTools"), "{desc}");
+        assert!(
+            !desc.contains("max_tools"),
+            "schema must name the JSON card key: {desc}"
+        );
+        let props = &tool["inputSchema"]["properties"];
+        assert_eq!(props["force"]["description"], "Ignore cache", "{props}");
+        let advertised = props["advertised_context"]["description"]
+            .as_str()
+            .expect("advertised_context description");
+        assert!(
+            advertised.contains("advertised context window"),
+            "{advertised}"
+        );
     }
 
     #[test]
