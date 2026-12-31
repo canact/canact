@@ -1764,9 +1764,11 @@ fn key_knobs_match_suite(
 /// on a `greet.rs` line. Epoch 4 scores the rename only inside the
 /// `greet.rs` file section. Epoch 3 uses the same comment strip as
 /// search_replace. A cached score from an older epoch is probed again.
-/// `tool_restraint` 2 counts a real `<tool_call>` block as a call.
-/// Epoch 1 looked only at native `tool_calls`, so an XML fallback
-/// scored Strong. A text answer and a format-card echo stay Strong.
+/// `tool_restraint` 3 counts a later `<tool_call>` after a format
+/// card, and a finished XML call when finish is Length. Epoch 2
+/// counted one real block, but a leading card hid a later call.
+/// Epoch 1 looked only at native `tool_calls`. A text answer and a
+/// lone format-card echo stay Strong.
 pub fn current_grader_version(name: &str) -> u32 {
     match name {
         "max_tokens_compliance" => 2,
@@ -1868,7 +1870,10 @@ pub fn current_grader_version(name: &str) -> u32 {
         "nested_arguments" => 2,
         // 2: a real `<tool_call>` block is a call. Epoch 1 ignored
         // that block, so an XML fallback looked restrained.
-        "tool_restraint" => 2,
+        // 3: a leading format card does not hide a later closed
+        // tool_call. Length plus a finished XML call is Weak. A name
+        // that was not offered stays Weak.
+        "tool_restraint" => 3,
         _ => DEFAULT_GRADER_VERSION,
     }
 }
@@ -1980,7 +1985,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_restraint_grader_epoch_2_resets_an_epoch_1_row() {
+    fn tool_restraint_grader_epoch_3_resets_an_epoch_2_row() {
         let mut cache = ProbeCache::default();
         let mut profile = CapabilityProfile::unprobed("m", "local");
         profile.tool_restraint.details = "No tool call; answered in text".to_owned();
@@ -1989,7 +1994,7 @@ mod tests {
         profile.tool_calling.details = "kept".to_owned();
         cache.put(profile).expect("put");
         let entry = cache.profiles.values_mut().next().expect("row");
-        entry.grader_versions.insert("tool_restraint".to_owned(), 1);
+        entry.grader_versions.insert("tool_restraint".to_owned(), 2);
         entry.profile.tool_restraint.details = "No tool call; answered in text".to_owned();
         entry.profile.tool_restraint.level = CapabilityLevel::Strong;
         entry.profile.tool_restraint.score = 1.0;
@@ -1997,7 +2002,7 @@ mod tests {
         let entry = cache.profiles.values().next().expect("row");
         assert_eq!(
             entry.grader_versions.get("tool_restraint").copied(),
-            Some(2)
+            Some(3)
         );
         assert!(
             entry

@@ -371,16 +371,62 @@ fn parse_xml_tool_block(text: &str) -> Option<(String, serde_json::Value)> {
     best_real.or(first)
 }
 
-/// Name from a real `<tool_call>` block.
+/// Name from a parsed `<tool_call>` block that is not a format-card echo.
 ///
-/// `None` for prose and for a format-card echo. Restraint uses this
-/// so a text-only XML call is the same kind of call as a native one.
+/// `None` for prose and for a format-card echo. [`parse_xml_tool_block`]
+/// prefers a real `read_file`, so a leading card hides a later call.
+/// [`xml_first_non_card_tool_name`] asks this once per closed block.
 pub(crate) fn xml_invoked_tool_name(text: &str) -> Option<String> {
     let (name, args) = parse_xml_tool_block(text)?;
     if name.trim().is_empty() || is_xml_format_card_echo(&name, &args) {
         return None;
     }
     Some(name)
+}
+
+/// First closed `<tool_call>` name that is not a format-card echo.
+///
+/// Walks every closed block. A leading format card does not hide a
+/// later call. Restraint uses this. The XML probe still prefers a
+/// real `read_file` via [`parse_xml_tool_block`].
+pub(crate) fn xml_first_non_card_tool_name(text: &str) -> Option<String> {
+    let mut search = 0;
+    while let Some(rel) = text.get(search..).and_then(|s| s.find("<tool_call>")) {
+        let open_at = search + rel;
+        let start = open_at + "<tool_call>".len();
+        let Some(end_rel) = text.get(start..).and_then(|s| s.find("</tool_call>")) else {
+            break;
+        };
+        let close_at = start + end_rel + "</tool_call>".len();
+        let closed = &text[open_at..close_at];
+        if let Some(name) = xml_invoked_tool_name(closed) {
+            return Some(name);
+        }
+        if let Some(name) = unparsed_non_card_name(&text[start..start + end_rel]) {
+            return Some(name);
+        }
+        search = close_at;
+    }
+    None
+}
+
+/// A closed block whose arguments did not parse, when the name is
+/// still a call. Parsed blocks, including format cards, stay with
+/// [`xml_invoked_tool_name`].
+fn unparsed_non_card_name(block: &str) -> Option<String> {
+    let name = extract_xml_element_simple(block, "name")?.trim();
+    if name.is_empty() || name == "TOOL_NAME" {
+        return None;
+    }
+    match extract_xml_element_simple(block, "arguments") {
+        Some(args_str)
+            if parse_xml_arguments(args_str).is_some()
+                || xml_arguments_text_is_format_card(args_str) =>
+        {
+            None
+        }
+        _ => Some(name.to_string()),
+    }
 }
 
 fn parse_xml_arguments(args_str: &str) -> Option<serde_json::Value> {
