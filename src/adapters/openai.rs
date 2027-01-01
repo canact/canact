@@ -1199,7 +1199,9 @@ fn map_wire_error(origin_only: bool, err: ClientError) -> ProbeError {
 }
 
 /// [`ClientError`] Display already reduces a URL to its origin.
-/// The raw message still has `?token=` and userinfo. Proxy uses this.
+/// The proxy forwards that string and does not read the message field.
+/// wiremux 0.12.12 stores a catalog error with userinfo already removed.
+/// A reqwest 0.13 connect error does not include the URL.
 fn map_client_error_origin(err: ClientError) -> ProbeError {
     let shown = err.to_string();
     match err {

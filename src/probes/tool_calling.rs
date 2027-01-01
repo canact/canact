@@ -29,8 +29,10 @@ const TOOL_CALLING_DRAWS: usize = 3;
 /// drop the finished draws.
 ///
 /// Per draw:
-/// - `1.0` - valid tool call with the correct name and `path` as a string
-/// - `0.5` - tool call present but wrong name, missing `path`, or `path` not a string
+/// - `1.0` - valid tool call with the correct name and `path` or `file_path`
+///   as a nonempty string
+/// - `0.5` - tool call present but the name is wrong, or neither `path`
+///   nor `file_path` is a nonempty string
 /// - `0.0` - text-only response, or every call name is empty, whitespace,
 ///   or only zero-width marks
 #[allow(dead_code)] // runner calls the opts wrapper
