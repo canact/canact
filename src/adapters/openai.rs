@@ -1102,7 +1102,12 @@ fn fold_events(events: Vec<IrStreamEvent>) -> ProbeResponse {
                 }
             }
             IrStreamEvent::ToolCallEnd => {
-                flush_tool_slots(&mut tool_calls, &mut slots, &mut order);
+                // No index. A lone slot can be reused, so flush it.
+                // Another open slot must keep later argument deltas.
+                // The loop end flushes whatever is still open.
+                if slots.len() <= 1 {
+                    flush_tool_slots(&mut tool_calls, &mut slots, &mut order);
+                }
             }
             IrStreamEvent::FinishReason { reason, .. } => {
                 finish = finish_from_reason(&reason);
@@ -3033,6 +3038,43 @@ X-Profile-Token = "canact-proxy-sentinel-526"
         );
         assert_eq!(resp.tool_calls[1].name, "edit_file");
         assert_eq!(resp.tool_calls[1].id, "c1");
+        assert_eq!(
+            resp.tool_calls[1]
+                .arguments
+                .get("path")
+                .and_then(Value::as_str),
+            Some("/tmp/b"),
+            "{resp:?}"
+        );
+    }
+
+    #[test]
+    fn fold_events_keeps_a_sibling_open_on_tool_call_end() {
+        let events = vec![
+            IrStreamEvent::ToolCallStart {
+                id: "c0".into(),
+                name: "read_file".into(),
+                thought_signature: None,
+                index: 0,
+            },
+            IrStreamEvent::ToolCallStart {
+                id: "c1".into(),
+                name: "edit_file".into(),
+                thought_signature: None,
+                index: 1,
+            },
+            IrStreamEvent::ToolCallArgDelta {
+                delta: r#"{"path":"/tmp/a"}"#.into(),
+                index: 0,
+            },
+            IrStreamEvent::ToolCallEnd,
+            IrStreamEvent::ToolCallArgDelta {
+                delta: r#"{"path":"/tmp/b"}"#.into(),
+                index: 1,
+            },
+        ];
+        let resp = fold_events(events);
+        assert_eq!(resp.tool_calls.len(), 2, "{resp:?}");
         assert_eq!(
             resp.tool_calls[1]
                 .arguments
