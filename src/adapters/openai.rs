@@ -1101,13 +1101,11 @@ fn fold_events(events: Vec<IrStreamEvent>) -> ProbeResponse {
                     args.push_str(&delta);
                 }
             }
-            IrStreamEvent::ToolCallEnd => {
-                // No index. A lone slot can be reused, so flush it.
-                // Another open slot must keep later argument deltas.
-                // The loop end flushes whatever is still open.
-                if slots.len() <= 1 {
-                    flush_tool_slots(&mut tool_calls, &mut slots, &mut order);
-                }
+            // No index. A lone slot can be reused, so flush it.
+            // Another open slot must keep later argument deltas.
+            // The loop end flushes whatever is still open.
+            IrStreamEvent::ToolCallEnd if slots.len() <= 1 => {
+                flush_tool_slots(&mut tool_calls, &mut slots, &mut order);
             }
             IrStreamEvent::FinishReason { reason, .. } => {
                 finish = finish_from_reason(&reason);
