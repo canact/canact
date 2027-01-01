@@ -3,6 +3,21 @@
 release-please writes version headings from conventional commit
 titles on `main`. Do not keep an Unreleased section.
 
+## [0.16.0](https://github.com/canact/canact/compare/v0.15.0...v0.16.0) (2027-01-01)
+
+
+### Features
+
+* score tool_calling from three identical draws ([#554](https://github.com/canact/canact/issues/554)) ([9fa47b0](https://github.com/canact/canact/commit/9fa47b062d526787e3032c58a995c636a9fa8e7a))
+
+
+### Bug Fixes
+
+* count a malformed tool call and strip control characters from its name ([#555](https://github.com/canact/canact/issues/555)) ([e9eca67](https://github.com/canact/canact/commit/e9eca6723f892aa1d3e9ac899e018ae08fad537b))
+* count a real XML tool call on restraint and the XML probe ([#553](https://github.com/canact/canact/issues/553)) ([a1422a5](https://github.com/canact/canact/commit/a1422a54f286dbc529d930f7d85caecf9c21778d))
+* keep a sibling tool call open when one call ends ([#557](https://github.com/canact/canact/issues/557)) ([d3946b4](https://github.com/canact/canact/commit/d3946b43d3d93b1f243a89988d325f63dcecb0b0))
+* score tool restraint for XML calls and caller tools ([#550](https://github.com/canact/canact/issues/550)) ([8fea4db](https://github.com/canact/canact/commit/8fea4db995f05b9c41ae582a628f40398c399ded))
+
 ## [0.15.0](https://github.com/canact/canact/compare/v0.14.0...v0.15.0) (2026-12-31)
 
 
